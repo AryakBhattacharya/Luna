@@ -1,0 +1,112 @@
+QWidget {
+    background-color: #0B0F19;
+    color: #E5E7EB;
+    font-family: "Segoe UI", sans-serif;
+    font-size: 10pt;
+}
+
+QScrollArea {
+    border: none;
+    background-color: #0B0F19;
+}
+
+QLineEdit {
+    background-color: #121826;
+    color: #E5E7EB;
+    border: 1px solid #1F2937;
+    border-radius: 8px;
+    padding: 8px 12px;
+}
+
+QLineEdit:focus {
+    border: 1px solid #3B82F6;
+}
+
+QFrame#inputBox {
+    background-color: #121826;
+    border: 1px solid #1F2937;
+    border-radius: 10px;
+}
+
+QLineEdit#chatInput {
+    background-color: transparent;
+    border: none;
+    padding: 8px 6px;
+}
+
+QPushButton#attachPlusBtn {
+    background-color: transparent;
+    color: #9CA3AF;
+    border: none;
+    border-radius: 6px;
+    font-size: 14pt;
+    font-weight: 700;
+    padding: 2px 8px;
+}
+
+QPushButton#attachPlusBtn:hover {
+    background-color: #1F2937;
+    color: #FFFFFF;
+}
+
+QPushButton {
+    background-color: #3B82F6;
+    color: #FFFFFF;
+    border: none;
+    border-radius: 8px;
+    padding: 8px 14px;
+    font-weight: 600;
+}
+
+QPushButton:hover {
+    background-color: #2563EB;
+}
+
+QPushButton:disabled {
+    background-color: #1F2937;
+    color: #6B7280;
+}
+
+QPushButton#micButton {
+    background-color: #121826;
+    border: 1px solid #1F2937;
+    padding: 8px 10px;
+}
+
+QPushButton#micButton:hover {
+    border: 1px solid #3B82F6;
+}
+
+QScrollBar:vertical {
+    background: #0B0F19;
+    width: 8px;
+    margin: 0px;
+}
+
+QScrollBar::handle:vertical {
+    background: #1F2937;
+    border-radius: 4px;
+    min-height: 20px;
+}
+
+QListWidget {
+    background-color: #0F1523;
+    border: 1px solid #1F2937;
+    border-radius: 8px;
+    padding: 4px;
+    color: #E5E7EB;
+}
+
+QListWidget::item {
+    padding: 8px 10px;
+    border-radius: 6px;
+}
+
+QListWidget::item:selected {
+    background-color: #1E293B;
+    color: #FFFFFF;
+}
+
+QListWidget::item:hover {
+    background-color: #172033;
+}

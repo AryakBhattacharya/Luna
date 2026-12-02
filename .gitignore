@@ -1,0 +1,17 @@
+# Google OAuth credentials & tokens
+services/credentials.json
+services/token.pickle
+
+# Environment variables
+.env
+.env.*
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Build / dist artifacts
+build/
+dist/
+*.spec
