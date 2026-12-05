@@ -569,5 +569,253 @@ TOOL_SCHEMAS = [
                 ]
             }
         }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "file_read",
+            "description": "Read the text contents of a local file.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string"
+                    },
+                    "max_chars": {
+                        "type": "integer"
+                    }
+                },
+                "required": [
+                    "path"
+                ]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "file_write",
+            "description": "Create, overwrite, or append text to a local file.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string"
+                    },
+                    "content": {
+                        "type": "string"
+                    },
+                    "append": {
+                        "type": "boolean"
+                    }
+                },
+                "required": [
+                    "path",
+                    "content"
+                ]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "file_list",
+            "description": "List files and subdirectories in a local directory.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "directory": {
+                        "type": "string"
+                    },
+                    "pattern": {
+                        "type": "string"
+                    }
+                }
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "file_organize",
+            "description": "Organize files in a folder into category subfolders (Images, Documents, Archives, Code, Audio, Video, Other).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "directory": {
+                        "type": "string"
+                    },
+                    "dry_run": {
+                        "type": "boolean"
+                    }
+                },
+                "required": [
+                    "directory"
+                ]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "file_delete",
+            "description": "Permanently delete a local file.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "path"
+                ]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_shell",
+            "description": "Execute a shell command or script in a scoped working directory with timeout protection.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string"
+                    },
+                    "working_dir": {
+                        "type": "string"
+                    },
+                    "timeout_seconds": {
+                        "type": "integer"
+                    }
+                },
+                "required": [
+                    "command"
+                ]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "calendar_update_event",
+            "description": "Update an upcoming Google Calendar event matching a search query.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string"
+                    },
+                    "new_title": {
+                        "type": "string"
+                    },
+                    "new_start_time_iso": {
+                        "type": "string"
+                    },
+                    "new_duration_minutes": {
+                        "type": "integer"
+                    }
+                },
+                "required": [
+                    "query"
+                ]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "gmail_create_draft",
+            "description": "Create a draft email in Gmail without sending it.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "to": {
+                        "type": "string"
+                    },
+                    "subject": {
+                        "type": "string"
+                    },
+                    "body": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "to",
+                    "subject",
+                    "body"
+                ]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "tasks_update",
+            "description": "Update an existing Google Task matching its title.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string"
+                    },
+                    "new_title": {
+                        "type": "string"
+                    },
+                    "new_notes": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "query"
+                ]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "download_media",
+            "description": (
+                "Download videos, reels, shorts, images, carousels, or audio from a media link "
+                "(YouTube, Facebook, Instagram, Threads, X/Twitter, Reddit, including /share/ links). "
+                "If the user says 'download the last copied link', 'download from the copied link', "
+                "'download the images from the link' without pasting a URL in chat, omit url or pass "
+                "'clipboard' so it automatically reads the URL from the system clipboard."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {
+                        "type": "string",
+                        "description": "The media URL to download. Omit or pass 'clipboard' to read from clipboard."
+                    },
+                    "format_key": {
+                        "type": "string",
+                        "enum": [
+                            "best_mp4",
+                            "1080p",
+                            "720p",
+                            "mp3",
+                            "m4a"
+                        ],
+                        "description": "Optional format preset (defaults to 'best_mp4')."
+                    },
+                    "cookies_browser": {
+                        "type": "string",
+                        "enum": [
+                            "None",
+                            "Chrome",
+                            "Edge",
+                            "Firefox",
+                            "Brave"
+                        ],
+                        "description": "Optional browser cookies for private or age-gated posts."
+                    }
+                }
+            }
+        }
     }
 ]

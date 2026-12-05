@@ -24,6 +24,37 @@ class LLMClient:
         self.routing = self.model_config.get("routing", {})
         self.default_model = self.model_config.get("default_model", "huihui_ai/qwen2.5-abliterate:7b")
         self.fallback_model = self.model_config.get("fallback_model", "dolphin-llama3:8b")
+        self._override_route = None
+
+    def set_active_model(self, provider: str = None, model: str = None):
+        """Pin all LLM roles (conversation, tool, factual) to a single provider/model, or clear for Auto."""
+        if provider and model:
+            self._override_route = (provider, model)
+        else:
+            self._override_route = None
+
+    def get_active_model(self):
+        return self._override_route
+
+    def get_available_models(self) -> list:
+        """Return selectable (provider, model) options from model_config.json."""
+        options = [
+            {"label": "Auto (Split-Brain)", "provider": None, "model": None},
+            {"label": "Gemini 2.5 Flash (Unified)", "provider": "gemini", "model": "gemini-2.5-flash"},
+            {"label": "Qwen 2.5 Abliterate 7B (Ollama)", "provider": "ollama", "model": "huihui_ai/qwen2.5-abliterate:7b"},
+            {"label": "Qwen 2.5 Instruct 7B (Ollama)", "provider": "ollama", "model": "qwen2.5:7b-instruct"},
+            {"label": "Dolphin Llama3 8B (Ollama)", "provider": "ollama", "model": "dolphin-llama3:8b"},
+            {"label": "GPT-4o Mini (OpenAI)", "provider": "openai", "model": "gpt-4o-mini"},
+            {"label": "GPT-4o (OpenAI)", "provider": "openai", "model": "gpt-4o"},
+        ]
+        seen = {(o["provider"], o["model"]) for o in options}
+        for role_cfg in self.routing.values():
+            prov = role_cfg.get("provider")
+            mod = role_cfg.get("model")
+            if prov and mod and (prov, mod) not in seen:
+                seen.add((prov, mod))
+                options.append({"label": f"{mod} ({prov})", "provider": prov, "model": mod})
+        return options
 
     def _get_client(self, provider_name: str) -> OpenAI:
         if provider_name in self._clients:
@@ -46,6 +77,14 @@ class LLMClient:
         if role is None:
             role = "tool" if tool_mode else "conversation"
         route = self.routing.get(role, {})
+        if self._override_route is not None:
+            prov, mod = self._override_route
+            return (
+                prov,
+                mod,
+                route.get("fallback_provider", "ollama"),
+                route.get("fallback_model", self.fallback_model),
+            )
         return (
             route.get("provider", "ollama"),
             route.get("model", self.default_model),

@@ -104,7 +104,14 @@ class UIController:
             )
         return enriched, None
 
-    def process_text(self, text: str, attachment_path: str = None):
+    def process_text(
+        self,
+        text: str,
+        attachment_path: str = None,
+        on_step=None,
+        approval_callback=None,
+        cancel_check=None,
+    ):
         enriched, direct_resp = self._prepare_attachment(text, attachment_path)
         if direct_resp is not None:
             self.manager.history.append({"role": "user", "content": text})
@@ -112,7 +119,12 @@ class UIController:
             self.manager.memory_store.add_message("user", text, session_id=self.manager.current_session_id)
             self.manager.memory_store.add_message("assistant", direct_resp, session_id=self.manager.current_session_id)
             return direct_resp
-        return self.manager.handle_user_input(enriched)
+        return self.manager.handle_user_input(
+            enriched,
+            on_step=on_step,
+            approval_callback=approval_callback,
+            cancel_check=cancel_check,
+        )
 
     def process_voice(
         self,
@@ -120,6 +132,9 @@ class UIController:
         on_chunk=None,
         on_speaking=None,
         attachment_path: str = None,
+        on_step=None,
+        approval_callback=None,
+        cancel_check=None,
     ):
         self._ensure_voice()
         text = self._stt.listen(duration=12.0)
@@ -164,7 +179,13 @@ class UIController:
                 sentence_buf.clear()
                 sentence_buf.append(parts[-1])
 
-        response = self.manager.handle_user_input_stream(enriched, on_chunk=_on_chunk)
+        response = self.manager.handle_user_input_stream(
+            enriched,
+            on_chunk=_on_chunk,
+            on_step=on_step,
+            approval_callback=approval_callback,
+            cancel_check=cancel_check,
+        )
         if sentence_buf:
             _flush_sentence("".join(sentence_buf))
 

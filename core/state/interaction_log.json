@@ -5909,5 +5909,158 @@
     "provider": "gemini",
     "model": "gemini-2.5-flash",
     "error": "Error code: 404 - [{'error': {'code': 404, 'message': 'This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features and improvements. We recommend you to use the Interactions API (https://aistudio.google.com/docs/get-started).', 'status': 'NOT_FOUND'}}]"
+  },
+  {
+    "interaction_type": "tool_router_error",
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "error": "Error code: 404 - [{'error': {'code': 404, 'message': 'This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features and improvements. We recommend you to use the Interactions API (https://aistudio.google.com/docs/get-started).', 'status': 'NOT_FOUND'}}]"
+  },
+  {
+    "interaction_type": "tool_router_error",
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "error": "Error code: 404 - [{'error': {'code': 404, 'message': 'This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features and improvements. We recommend you to use the Interactions API (https://aistudio.google.com/docs/get-started).', 'status': 'NOT_FOUND'}}]"
+  },
+  {
+    "interaction_type": "tool_router_error",
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "error": "Error code: 404 - [{'error': {'code': 404, 'message': 'This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features and improvements. We recommend you to use the Interactions API (https://aistudio.google.com/docs/get-started).', 'status': 'NOT_FOUND'}}]"
+  },
+  {
+    "interaction_type": "tool_router_error",
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "error": "Error code: 404 - [{'error': {'code': 404, 'message': 'This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features and improvements. We recommend you to use the Interactions API (https://aistudio.google.com/docs/get-started).', 'status': 'NOT_FOUND'}}]"
+  },
+  {
+    "timestamp": "2026-12-04T17:55:16.072113",
+    "interaction_type": "tool_execution",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": true,
+    "directive_strength": "none",
+    "action_completed": true,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": true,
+    "insight_acknowledged": true,
+    "misjudgment_occurred": false
+  },
+  {
+    "interaction_type": "tool_router_error",
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "error": "Error code: 404 - [{'error': {'code': 404, 'message': 'This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features and improvements. We recommend you to use the Interactions API (https://aistudio.google.com/docs/get-started).', 'status': 'NOT_FOUND'}}]"
+  },
+  {
+    "interaction_type": "tool_router_error",
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "error": "Error code: 404 - [{'error': {'code': 404, 'message': 'This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features and improvements. We recommend you to use the Interactions API (https://aistudio.google.com/docs/get-started).', 'status': 'NOT_FOUND'}}]"
+  },
+  {
+    "timestamp": "2026-12-04T17:56:09.852590",
+    "interaction_type": "tool_execution",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": true,
+    "directive_strength": "none",
+    "action_completed": true,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": true,
+    "insight_acknowledged": true,
+    "misjudgment_occurred": false
+  },
+  {
+    "interaction_type": "tool_router_error",
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "error": "Error code: 404 - [{'error': {'code': 404, 'message': 'This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features and improvements. We recommend you to use the Interactions API (https://aistudio.google.com/docs/get-started).', 'status': 'NOT_FOUND'}}]"
+  },
+  {
+    "interaction_type": "tool_router_error",
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "error": "Error code: 404 - [{'error': {'code': 404, 'message': 'This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features and improvements. We recommend you to use the Interactions API (https://aistudio.google.com/docs/get-started).', 'status': 'NOT_FOUND'}}]"
+  },
+  {
+    "interaction_type": "tool_router_error",
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "error": "Error code: 404 - [{'error': {'code': 404, 'message': 'This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features and improvements. We recommend you to use the Interactions API (https://aistudio.google.com/docs/get-started).', 'status': 'NOT_FOUND'}}]"
+  },
+  {
+    "timestamp": "2026-12-05T12:43:55.303529",
+    "interaction_type": "tool_execution",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": true,
+    "directive_strength": "none",
+    "action_completed": true,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": true,
+    "insight_acknowledged": true,
+    "misjudgment_occurred": false
+  },
+  {
+    "interaction_type": "tool_router_error",
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "error": "Error code: 404 - [{'error': {'code': 404, 'message': 'This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features and improvements. We recommend you to use the Interactions API (https://aistudio.google.com/docs/get-started).', 'status': 'NOT_FOUND'}}]"
+  },
+  {
+    "interaction_type": "tool_router_error",
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "error": "Error code: 404 - [{'error': {'code': 404, 'message': 'This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features and improvements. We recommend you to use the Interactions API (https://aistudio.google.com/docs/get-started).', 'status': 'NOT_FOUND'}}]"
+  },
+  {
+    "timestamp": "2026-12-05T12:45:58.128226",
+    "interaction_type": "tool_execution",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": true,
+    "directive_strength": "none",
+    "action_completed": true,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": true,
+    "insight_acknowledged": true,
+    "misjudgment_occurred": false
+  },
+  {
+    "interaction_type": "tool_router_error",
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "error": "Error code: 404 - [{'error': {'code': 404, 'message': 'This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features and improvements. We recommend you to use the Interactions API (https://aistudio.google.com/docs/get-started).', 'status': 'NOT_FOUND'}}]"
+  },
+  {
+    "interaction_type": "tool_router_error",
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "error": "Error code: 404 - [{'error': {'code': 404, 'message': 'This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features and improvements. We recommend you to use the Interactions API (https://aistudio.google.com/docs/get-started).', 'status': 'NOT_FOUND'}}]"
+  },
+  {
+    "timestamp": "2026-12-05T13:09:06.160250",
+    "interaction_type": "tool_execution",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": true,
+    "directive_strength": "none",
+    "action_completed": true,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": true,
+    "insight_acknowledged": true,
+    "misjudgment_occurred": false
   }
 ]

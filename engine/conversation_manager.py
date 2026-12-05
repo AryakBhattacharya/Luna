@@ -1,12 +1,16 @@
 import json
 import re
+import threading
 from datetime import datetime
 
 from services.llm_client import LLMClient
+from engine.agent_loop import AgentLoop, INSTANT_TOOLS
 from engine.evolution_engine import EvolutionEngine
 from engine.pattern_interpreter import PatternInterpreter
+from engine.profile_extractor import extract_profile_facts
 from engine.tool_router import ToolRouter
 from engine.tool_schemas import TOOL_SCHEMAS
+from engine.tools.workspace_tools import set_active_workspace as set_tool_workspace
 from utils.app_indexer import AppIndexer
 from utils.event_logger import EventLogger
 from utils.memory_store import MemoryStore
@@ -34,23 +38,56 @@ class ConversationManager:
             memory_store=self.memory_store,
             llm_client=self.llm,
         )
+        self.agent_loop = AgentLoop(
+            llm_client=self.llm,
+            tool_router=self.tool_router,
+            tool_schemas=TOOL_SCHEMAS,
+            max_steps=6,
+        )
 
         self.pattern_memory = PatternMemory.load()
         self.event_logger = EventLogger()
-        self.current_session_id = self.memory_store.create_session("New Chat")
+        self.active_workspace = ""
+        self.current_session_id = self.memory_store.create_session("New Chat", workspace_path=self.active_workspace)
         self.history = []
 
         self.last_event = None
         self.last_response = None
 
-    def new_chat(self) -> str:
-        self.current_session_id = self.memory_store.create_session("New Chat")
+    def set_active_workspace(self, path: str):
+        ws = (path or "").strip()
+        self.active_workspace = ws
+        set_tool_workspace(ws)
+        if self.current_session_id:
+            self.memory_store.set_session_workspace(self.current_session_id, ws)
+
+    def set_session_model(self, provider: str = None, model: str = None):
+        self.llm.set_active_model(provider, model)
+        val = f"{provider}|{model}" if provider and model else ""
+        if self.current_session_id:
+            self.memory_store.set_session_model(self.current_session_id, val)
+
+    def new_chat(self, workspace_path: str = None) -> str:
+        ws = self.active_workspace if workspace_path is None else workspace_path
+        self.active_workspace = ws
+        set_tool_workspace(ws)
+        self.llm.set_active_model(None, None)
+        self.current_session_id = self.memory_store.create_session("New Chat", workspace_path=ws)
         self.history = []
         return self.current_session_id
 
     def load_session(self, session_id: str) -> list:
         self.current_session_id = session_id
         self.history = self.memory_store.get_session_messages(session_id, limit=50)
+        ws = self.memory_store.get_session_workspace(session_id)
+        self.active_workspace = ws
+        set_tool_workspace(ws)
+        saved_model = self.memory_store.get_session_model(session_id)
+        if saved_model and "|" in saved_model:
+            prov, mod = saved_model.split("|", 1)
+            self.llm.set_active_model(prov, mod)
+        else:
+            self.llm.set_active_model(None, None)
         return self.history
 
     def list_sessions(self) -> list:
@@ -81,141 +118,180 @@ class ConversationManager:
         PatternMemory.save(memory)
         self.pattern_memory = memory
 
-    def _record_interaction(self, user_input: str, response_text: str, interaction_type: str):
+    def _record_interaction(
+        self,
+        user_input: str,
+        response_text: str,
+        interaction_type: str,
+        agent_result=None,
+    ):
         event = self._build_interaction_event(
             user_input=user_input,
             response_text=response_text,
             interaction_type=interaction_type,
         )
+        if agent_result is not None and agent_result.used_tools:
+            # Reflect agent task reliability in EvolutionEngine
+            event["directive_given"] = True
+            if agent_result.cancelled or agent_result.had_errors:
+                event["action_completed"] = False
+                event["misjudgment_occurred"] = bool(agent_result.had_errors)
+            else:
+                event["action_completed"] = True
+                event["insight_given"] = True
+                event["insight_acknowledged"] = True
+
         self.event_logger.log_event(event)
         self.evolution_engine.process_event(event, self.state)
         self._update_pattern_memory(event)
         StateManager.save_state(self.state)
         self.last_event = event
 
+    def _schedule_profile_extraction(self, user_input: str, response_text: str):
+        t = threading.Thread(
+            target=extract_profile_facts,
+            args=(self.llm, self.memory_store, user_input, response_text),
+            daemon=True,
+        )
+        t.start()
+
+    def set_max_steps(self, max_steps: int):
+        self.agent_loop.max_steps = max(1, min(int(max_steps), 15))
+
+    def _build_tool_router_prompt(self) -> str:
+        now_str = datetime.now().astimezone().isoformat()
+        from utils.location import get_current_location
+        loc = get_current_location()
+        loc_str = f"{loc.get('city', '')}, {loc.get('region', '')}, {loc.get('country', '')}".strip(", ")
+        profile_summary = self.memory_store.get_profile_summary()
+        dirs_summary = self.memory_store.get_linked_directories_summary()
+        active_ws = f"Active Project Workspace: {self.active_workspace}\n" if self.active_workspace else ""
+        return (
+            "You are Luna's autonomous task planner & tool router. "
+            f"Current local datetime: {now_str}. "
+            + (f"User location: {loc_str}. " if loc_str else "")
+            + (f"\n{active_ws}" if active_ws else "")
+            + (f"\n{profile_summary}\n" if profile_summary else "")
+            + (f"\n{dirs_summary}\n" if dirs_summary else "")
+            + "Use recent conversation context, the active project workspace, the user profile, and linked directories to resolve paths and follow-ups. "
+            "Call tools ONLY when clearly requested (desktop control, timers, "
+            "live web/weather search, downloading media/images/videos from links or the clipboard, "
+            "files, shell commands, memory, Calendar, Drive, Gmail, Tasks). "
+            "If the user replies with a browser name (e.g. 'brave', 'chrome', 'edge', 'firefox') after a download prompt, "
+            "immediately call download_media again with cookies_browser set to that browser and the URL from recent history or clipboard. "
+            "You may chain multiple steps across observations until the goal is complete. "
+            "NEVER call system_power for greetings or goodbyes like 'bye'. "
+            "NEVER call remember_fact on gibberish."
+        )
+
+    def _summarize_agent_result(self, user_input: str, agent_result) -> str:
+        steps = agent_result.steps
+        if len(steps) == 1 and steps[0].tool_name in INSTANT_TOOLS and steps[0].approved:
+            return steps[0].output
+
+        system_prompt = self._build_conversation_prompt()
+        obs_lines = "\n".join(
+            f"- Step {s.step} [{s.tool_name}] (approved={s.approved}): {s.output}"
+            for s in steps
+        )
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {
+                "role": "user",
+                "content": (
+                    f"User request: {user_input}\n\n"
+                    f"Tool execution log:\n{obs_lines}\n\n"
+                    "Summarize the outcome for the user in Luna's voice. "
+                    "Be accurate, concise, and mention any errors, denials, or required Google sign-in."
+                ),
+            },
+        ]
+        return self.llm.generate_response(messages, user_input=user_input, tool_mode=False)
+
     # =========================================
     # PUBLIC ENTRY POINT
     # =========================================
 
-    def handle_user_input(self, user_input: str):
-        now_str = datetime.now().astimezone().isoformat()
-        from utils.location import get_current_location
-        loc = get_current_location()
-        loc_str = f"{loc.get('city', '')}, {loc.get('region', '')}, {loc.get('country', '')}".strip(", ")
-        router_messages = [
-            {
-                "role": "system",
-                "content": (
-                    "You are Luna's tool router. Current local datetime: "
-                    f"{now_str}. "
-                    + (f"User location: {loc_str}. " if loc_str else "")
-                    + "Use recent conversation context to resolve follow-ups. "
-                    "Call tools ONLY when clearly requested (desktop control, timers, "
-                    "live web/weather search, files, memory, Calendar, Drive, Gmail, Tasks). "
-                    "NEVER call system_power for greetings or goodbyes like 'bye'. "
-                    "NEVER call remember_fact on gibberish."
-                ),
-            },
-        ]
-        router_messages.extend(self.history[-4:])
-        router_messages.append({"role": "user", "content": user_input})
+    def handle_user_input(
+        self,
+        user_input: str,
+        on_step=None,
+        approval_callback=None,
+        cancel_check=None,
+    ):
+        router_prompt = self._build_tool_router_prompt()
+        agent_result = self.agent_loop.run(
+            user_input=user_input,
+            system_prompt=router_prompt,
+            history=self.history,
+            on_step=on_step,
+            approval_callback=approval_callback,
+            cancel_check=cancel_check,
+        )
 
-        tool_calls = self.llm.detect_tool_calls(router_messages, TOOL_SCHEMAS)
+        if agent_result.cancelled:
+            self.last_response = agent_result.response_text
+            return agent_result.response_text
 
-        if tool_calls:
-            results = self.tool_router.execute_many(tool_calls)
-            raw_result = "\n".join(results) if len(results) > 1 else results[0]
-
-            # Summarize web_search / daily_briefing tool outputs cleanly via Gemini factual route
-            if any(c.get("name") in ("web_search", "daily_briefing") for c in tool_calls):
-                response_text = self.llm.generate_response(
-                    [
-                        {
-                            "role": "system",
-                            "content": (
-                                "You are Luna. Answer the user's question accurately and concisely "
-                                "(2-3 sentences max) using the live search data below. "
-                                "Ignore any ads or stock-photo boilerplate."
-                            ),
-                        },
-                        {
-                            "role": "user",
-                            "content": f"Question: {user_input}\n\nSearch data:\n{raw_result}",
-                        },
-                    ],
-                    user_input=user_input,
-                    role="factual",
-                )
-            else:
-                response_text = raw_result
-
+        if agent_result.used_tools:
+            if on_step:
+                on_step("Summarizing results...")
+            response_text = self._summarize_agent_result(user_input, agent_result)
             self.history.append({"role": "user", "content": user_input})
             self.history.append({"role": "assistant", "content": response_text})
             self.memory_store.add_message("user", user_input, session_id=self.current_session_id)
             self.memory_store.add_message("assistant", response_text, session_id=self.current_session_id)
-            self._record_interaction(user_input, response_text, "tool_execution")
+            self._record_interaction(
+                user_input, response_text, "tool_execution", agent_result=agent_result
+            )
+            self._schedule_profile_extraction(user_input, response_text)
         else:
             response_text = self._handle_conversation_mode(user_input)
+            self._schedule_profile_extraction(user_input, response_text)
 
         self.last_response = response_text
         return response_text
 
-    def handle_user_input_stream(self, user_input: str, on_chunk=None):
+    def handle_user_input_stream(
+        self,
+        user_input: str,
+        on_chunk=None,
+        on_step=None,
+        approval_callback=None,
+        cancel_check=None,
+    ):
         """
-        Streaming variant of handle_user_input(): executes tools immediately if
-        detected, or streams conversation tokens via on_chunk(delta) for low-latency TTS.
+        Streaming variant of handle_user_input(): runs AgentLoop when tools are
+        needed, or streams conversation tokens via on_chunk(delta) for low-latency TTS.
         """
-        now_str = datetime.now().astimezone().isoformat()
-        from utils.location import get_current_location
-        loc = get_current_location()
-        loc_str = f"{loc.get('city', '')}, {loc.get('region', '')}, {loc.get('country', '')}".strip(", ")
-        router_messages = [
-            {
-                "role": "system",
-                "content": (
-                    "You are Luna's tool router. Current local datetime: "
-                    f"{now_str}. "
-                    + (f"User location: {loc_str}. " if loc_str else "")
-                    + "Use recent conversation context to resolve follow-ups. "
-                    "Call tools ONLY when clearly requested (desktop control, timers, "
-                    "live web/weather search, files, memory, Calendar, Drive, Gmail, Tasks). "
-                    "NEVER call system_power for greetings or goodbyes like 'bye'. "
-                    "NEVER call remember_fact on gibberish."
-                ),
-            },
-        ]
-        router_messages.extend(self.history[-4:])
-        router_messages.append({"role": "user", "content": user_input})
+        router_prompt = self._build_tool_router_prompt()
+        agent_result = self.agent_loop.run(
+            user_input=user_input,
+            system_prompt=router_prompt,
+            history=self.history,
+            on_step=on_step,
+            approval_callback=approval_callback,
+            cancel_check=cancel_check,
+        )
 
-        tool_calls = self.llm.detect_tool_calls(router_messages, TOOL_SCHEMAS)
+        if agent_result.cancelled:
+            self.last_response = agent_result.response_text
+            return agent_result.response_text
 
-        if tool_calls:
-            results = self.tool_router.execute_many(tool_calls)
-            raw_result = "\n".join(results) if len(results) > 1 else results[0]
-            if any(c.get("name") in ("web_search", "daily_briefing") for c in tool_calls):
-                response_text = self.llm.generate_response(
-                    [
-                        {
-                            "role": "system",
-                            "content": (
-                                "You are Luna. Answer accurately and concisely (2-3 sentences max) "
-                                "using the live data below."
-                            ),
-                        },
-                        {"role": "user", "content": f"Question: {user_input}\n\nData:\n{raw_result}"},
-                    ],
-                    user_input=user_input,
-                    role="factual",
-                )
-            else:
-                response_text = raw_result
+        if agent_result.used_tools:
+            if on_step:
+                on_step("Summarizing results...")
+            response_text = self._summarize_agent_result(user_input, agent_result)
             if on_chunk:
                 on_chunk(response_text)
             self.history.append({"role": "user", "content": user_input})
             self.history.append({"role": "assistant", "content": response_text})
             self.memory_store.add_message("user", user_input, session_id=self.current_session_id)
             self.memory_store.add_message("assistant", response_text, session_id=self.current_session_id)
-            self._record_interaction(user_input, response_text, "tool_execution")
+            self._record_interaction(
+                user_input, response_text, "tool_execution", agent_result=agent_result
+            )
+            self._schedule_profile_extraction(user_input, response_text)
             self.last_response = response_text
             return response_text
 
@@ -226,6 +302,8 @@ class ConversationManager:
 
         chunks = []
         for delta in self.llm.generate_response_stream(messages, user_input=user_input, tool_mode=False):
+            if cancel_check and cancel_check():
+                break
             chunks.append(delta)
             if on_chunk:
                 on_chunk(delta)
@@ -236,6 +314,7 @@ class ConversationManager:
         self.memory_store.add_message("user", user_input, session_id=self.current_session_id)
         self.memory_store.add_message("assistant", response_text, session_id=self.current_session_id)
         self._record_interaction(user_input, response_text, "conversation")
+        self._schedule_profile_extraction(user_input, response_text)
         self.last_response = response_text
         return response_text
 
@@ -286,12 +365,7 @@ class ConversationManager:
         loc_str = f"{loc.get('city', '')}, {loc.get('region', '')}, {loc.get('country', '')}".strip(", ")
         location_context = f"User Location: {loc_str}" if loc_str else ""
 
-        facts = self.memory_store.get_all_facts()
-        facts_context = (
-            "Remembered Facts: " + ", ".join(f"{k}={v}" for k, v in facts.items())
-            if facts
-            else ""
-        )
+        profile_summary = self.memory_store.get_profile_summary()
 
         return (
             f"{core_identity}\n\n"
@@ -301,7 +375,7 @@ class ConversationManager:
             "- Never use generic customer-service phrasing.\n"
             f"{insight_context}\n"
             f"{location_context}\n"
-            f"{facts_context}"
+            f"{profile_summary}"
         ).strip()
 
     def _load_file(self, path):

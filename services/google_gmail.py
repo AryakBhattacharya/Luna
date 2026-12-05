@@ -49,3 +49,17 @@ class GoogleGmailService:
             return f"Email sent to {to} with subject '{subject}'."
         except Exception as e:
             return f"Failed to send email: {str(e)}"
+
+    def create_draft(self, to: str, subject: str, body: str) -> str:
+        try:
+            message = MIMEText(body)
+            message["to"] = to
+            message["subject"] = subject
+            raw = base64.urlsafe_b64encode(message.as_bytes()).decode("utf-8")
+            self.service.users().drafts().create(
+                userId="me",
+                body={"message": {"raw": raw}},
+            ).execute()
+            return f"Draft created for {to} with subject '{subject}'."
+        except Exception as e:
+            return f"Failed to create draft: {str(e)}"

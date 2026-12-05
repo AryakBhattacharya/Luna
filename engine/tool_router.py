@@ -1,10 +1,13 @@
 import os
+import re
 import subprocess
 import tempfile
 import dateparser
 
 from engine.tools.system_control import SystemControl
 from engine.tools.timer_tool import TimerTool
+from engine.tools.workspace_tools import WorkspaceTools
+from services.google_auth import GoogleAuthError, is_connected
 from services.google_calendar import GoogleCalendarService
 from services.google_drive import GoogleDriveService
 from services.google_gmail import GoogleGmailService
@@ -180,7 +183,68 @@ class ToolRouter:
                 self.memory_store.set_fact(key, value)
                 return f"Remembered: {key} = {value}."
 
+            elif name == "file_read":
+                return WorkspaceTools.file_read(args.get("path", ""), args.get("max_chars", 8000))
+
+            elif name == "file_write":
+                return WorkspaceTools.file_write(
+                    args.get("path", ""),
+                    args.get("content", ""),
+                    args.get("append", False),
+                )
+
+            elif name == "file_list":
+                return WorkspaceTools.file_list(args.get("directory", "."), args.get("pattern", "*"))
+
+            elif name == "file_organize":
+                return WorkspaceTools.file_organize(args.get("directory", "."), args.get("dry_run", False))
+
+            elif name == "file_delete":
+                return WorkspaceTools.file_delete(args.get("path", ""))
+
+            elif name == "run_shell":
+                return WorkspaceTools.run_shell(
+                    args.get("command", ""),
+                    args.get("working_dir", "."),
+                    args.get("timeout_seconds", 15),
+                )
+
+            elif name == "calendar_update_event":
+                cal = GoogleCalendarService()
+                dt_str = args.get("new_start_time_iso")
+                parsed_time = dateparser.parse(
+                    dt_str,
+                    settings={"PREFER_DATES_FROM": "future", "RETURN_AS_TIMEZONE_AWARE": True},
+                ) if dt_str else None
+                return cal.update_event(
+                    query=args.get("query", ""),
+                    new_title=args.get("new_title"),
+                    new_start_time=parsed_time,
+                    new_duration_minutes=args.get("new_duration_minutes"),
+                )
+
+            elif name == "gmail_create_draft":
+                gmail = GoogleGmailService()
+                return gmail.create_draft(args.get("to", ""), args.get("subject", ""), args.get("body", ""))
+
+            elif name == "tasks_update":
+                tasks = GoogleTasksService()
+                return tasks.update_task(
+                    args.get("query", ""),
+                    new_title=args.get("new_title"),
+                    new_notes=args.get("new_notes"),
+                )
+
+            elif name == "download_media":
+                return self._download_media(
+                    url=args.get("url", ""),
+                    format_key=args.get("format_key", "best_mp4"),
+                    cookies_browser=args.get("cookies_browser", "None"),
+                )
+
             return f"Unknown tool: {name}"
+        except GoogleAuthError as e:
+            return f"Google Workspace auth required: {str(e)}"
         except Exception as e:
             return f"Tool '{name}' failed: {str(e)}"
 
@@ -215,7 +279,7 @@ class ToolRouter:
             sections.append("Weather: " + SystemControl.web_search("weather"))
         except Exception:
             pass
-        if os.path.exists("services/token.pickle"):
+        if is_connected():
             try:
                 sections.append(GoogleCalendarService().list_events(days_ahead=1, max_results=5))
             except Exception as e:
@@ -229,5 +293,55 @@ class ToolRouter:
             except Exception as e:
                 sections.append(f"Tasks unavailable: {e}")
         else:
-            sections.append("Google Workspace not signed in yet (no token.pickle).")
+            sections.append(
+                "Google Workspace not connected. Open Settings -> Google Account and click 'Sign in with Google'."
+            )
         return "\n\n".join(sections)
+
+    def _download_media(self, url: str = "", format_key: str = "best_mp4", cookies_browser: str = "None") -> str:
+        from services.media_downloader import default_download_dir, download_media
+
+        candidate = (url or "").strip()
+        if not candidate or candidate.lower() in ("clipboard", "last copied link", "copied link") or not re.search(
+            r"(https?://|\.[a-z]{2,}/)", candidate, re.IGNORECASE
+        ):
+            clip = SystemControl.clipboard_read()
+            if not clip or clip == "Clipboard is empty.":
+                return "Your clipboard is empty, and no media URL was provided."
+            m = re.search(r"https?://[^\s<>\"']+", clip)
+            candidate = m.group(0) if m else clip.strip()
+
+        if not re.search(r"(https?://|\.[a-z]{2,}/)", candidate, re.IGNORECASE):
+            return f"No valid URL found in clipboard (clipboard had: {candidate[:120]})."
+
+        output_dir = default_download_dir()
+        effective_browser = (cookies_browser or "").strip()
+        try:
+            from PyQt6.QtCore import QSettings
+
+            settings = QSettings("Luna", "MediaDownloader")
+            saved_dir = settings.value("output_dir", "", type=str)
+            if saved_dir:
+                output_dir = saved_dir
+            if effective_browser and effective_browser.lower() != "none":
+                settings.setValue("cookies_browser", effective_browser.capitalize())
+            else:
+                effective_browser = settings.value("cookies_browser", "None", type=str) or "None"
+        except Exception:
+            effective_browser = effective_browser or "None"
+
+        res = download_media(
+            candidate,
+            output_dir=output_dir,
+            format_key=format_key or "best_mp4",
+            cookies_browser=effective_browser,
+        )
+        if not res.success:
+            return f"Failed to download {res.platform} media from {res.resolved_url or candidate}: {res.error}"
+
+        files_list = "\n".join(f"- {p}" for p in res.file_paths)
+        return (
+            f"Downloaded {len(res.file_paths)} file(s) from {res.platform}"
+            + (f" ({res.title})" if res.title else "")
+            + f":\n{files_list}"
+        )

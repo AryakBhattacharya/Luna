@@ -93,3 +93,41 @@ class GoogleCalendarService:
             return f"Deleted event '{target.get('summary', query)}'."
         except Exception as e:
             return f"Failed to delete event: {str(e)}"
+
+    def update_event(self, query: str, new_title: str = None, new_start_time=None, new_duration_minutes: int = None):
+        try:
+            local_tz = tzlocal.get_localzone()
+            now = datetime.datetime.now(local_tz)
+            events_result = self.service.events().list(
+                calendarId="primary",
+                timeMin=now.isoformat(),
+                q=query,
+                maxResults=5,
+                singleEvents=True,
+                orderBy="startTime",
+            ).execute()
+
+            items = events_result.get("items", [])
+            if not items:
+                return f"No upcoming event matching '{query}' found."
+
+            target = items[0]
+            if new_title:
+                target["summary"] = new_title
+
+            if new_start_time is not None:
+                if new_start_time.tzinfo is None:
+                    new_start_time = new_start_time.replace(tzinfo=local_tz)
+                dur = int(new_duration_minutes) if new_duration_minutes else 60
+                end_time = new_start_time + datetime.timedelta(minutes=dur)
+                target["start"] = {"dateTime": new_start_time.isoformat(), "timeZone": str(local_tz)}
+                target["end"] = {"dateTime": end_time.isoformat(), "timeZone": str(local_tz)}
+
+            updated = self.service.events().update(
+                calendarId="primary",
+                eventId=target["id"],
+                body=target,
+            ).execute()
+            return f"Updated event '{updated.get('summary', query)}'."
+        except Exception as e:
+            return f"Failed to update event: {str(e)}"

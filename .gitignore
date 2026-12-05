@@ -15,3 +15,6 @@ __pycache__/
 build/
 dist/
 *.spec
+
+# Local runtime state, cookies & media credentials
+core/state/

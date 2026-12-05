@@ -45,3 +45,20 @@ class GoogleTasksService:
             return f"No pending task matching '{query}' found."
         except Exception as e:
             return f"Failed to complete task: {str(e)}"
+
+    def update_task(self, query: str, new_title: str = None, new_notes: str = None) -> str:
+        try:
+            res = self.service.tasks().list(tasklist="@default", showCompleted=False, maxResults=20).execute()
+            items = res.get("items", [])
+            q = query.lower()
+            for t in items:
+                if q in (t.get("title") or "").lower():
+                    if new_title:
+                        t["title"] = new_title
+                    if new_notes is not None:
+                        t["notes"] = new_notes
+                    self.service.tasks().update(tasklist="@default", task=t["id"], body=t).execute()
+                    return f"Updated task '{t['title']}'."
+            return f"No pending task matching '{query}' found."
+        except Exception as e:
+            return f"Failed to update task: {str(e)}"

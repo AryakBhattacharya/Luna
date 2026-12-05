@@ -1,28 +1,73 @@
+import threading
 from PyQt6.QtCore import QThread, pyqtSignal
 
 
-class Worker(QThread):
+class _AgentWorkerMixin:
+    """Shared cancellation and thread-safe UI approval gate helpers for workers."""
+
+    def _init_agent_controls(self):
+        self._cancelled = False
+        self._approval_event = threading.Event()
+        self._approval_result = False
+
+    def cancel(self):
+        self._cancelled = True
+        self._approval_result = False
+        self._approval_event.set()
+
+    def is_cancelled(self) -> bool:
+        return self._cancelled
+
+    def provide_approval(self, approved: bool):
+        self._approval_result = bool(approved)
+        self._approval_event.set()
+
+    def _request_approval(self, tool_name: str, args: dict, tier: int, description: str) -> bool:
+        if self._cancelled:
+            return False
+        self._approval_event.clear()
+        self._approval_result = False
+        self.approval_requested.emit(tool_name, args or {}, tier, description)
+        while not self._approval_event.wait(timeout=0.15):
+            if self._cancelled or self.isInterruptionRequested():
+                return False
+        return bool(self._approval_result) and not self._cancelled
+
+
+class Worker(QThread, _AgentWorkerMixin):
     finished = pyqtSignal(object)
+    step_updated = pyqtSignal(str)
+    approval_requested = pyqtSignal(str, dict, int, str)
 
     def __init__(self, controller, text, attachment_path=None):
         super().__init__()
+        self._init_agent_controls()
         self.controller = controller
         self.text = text
         self.attachment_path = attachment_path
 
     def run(self):
-        response = self.controller.process_text(self.text, attachment_path=self.attachment_path)
+        response = self.controller.process_text(
+            self.text,
+            attachment_path=self.attachment_path,
+            on_step=self.step_updated.emit,
+            approval_callback=self._request_approval,
+            cancel_check=self.is_cancelled,
+        )
         self.finished.emit(response)
 
 
-class VoiceWorker(QThread):
+class VoiceWorker(QThread, _AgentWorkerMixin):
     user_text_ready = pyqtSignal(str)
     chunk_received = pyqtSignal(str)
     speaking_started = pyqtSignal()
+    step_updated = pyqtSignal(str)
+    approval_requested = pyqtSignal(str, dict, int, str)
     finished = pyqtSignal(object, object)
 
     def __init__(self, controller, attachment_path=None):
         super().__init__()
+        self._init_agent_controls()
         self.controller = controller
         self.attachment_path = attachment_path
 
@@ -32,8 +77,20 @@ class VoiceWorker(QThread):
             on_chunk=self.chunk_received.emit,
             on_speaking=self.speaking_started.emit,
             attachment_path=self.attachment_path,
+            on_step=self.step_updated.emit,
+            approval_callback=self._request_approval,
+            cancel_check=self.is_cancelled,
         )
         self.finished.emit(text, response)
+
+
+class GoogleAuthWorker(QThread):
+    finished = pyqtSignal(dict)
+
+    def run(self):
+        from services.google_auth import sign_in_interactive
+        status = sign_in_interactive()
+        self.finished.emit(status)
 
 
 class WakeWordWorker(QThread):
@@ -70,7 +127,7 @@ class WakeWordWorker(QThread):
 
 class ProactiveReminderWorker(QThread):
     """
-    Periodically checks Google Calendar (when token.pickle exists) and emits
+    Periodically checks Google Calendar (when connected) and emits
     a reminder 10 minutes before an upcoming event.
     """
 
@@ -82,12 +139,12 @@ class ProactiveReminderWorker(QThread):
         self._notified_ids = set()
 
     def run(self):
-        import os
         from datetime import datetime, timedelta
         import dateparser
+        from services.google_auth import is_connected
 
         while not self.isInterruptionRequested():
-            if os.path.exists("services/token.pickle"):
+            if is_connected():
                 try:
                     from services.google_calendar import GoogleCalendarService
                     cal = GoogleCalendarService()
@@ -120,3 +177,37 @@ class ProactiveReminderWorker(QThread):
                 if self.isInterruptionRequested():
                     return
                 self.msleep(1000)
+
+
+class MediaDownloadWorker(QThread):
+    status_updated = pyqtSignal(str)
+    progress_updated = pyqtSignal(float, str)
+    finished = pyqtSignal(object)
+
+    def __init__(self, url: str, output_dir: str, format_key: str, cookies_browser: str = "None"):
+        super().__init__()
+        self.url = url
+        self.output_dir = output_dir
+        self.format_key = format_key
+        self.cookies_browser = cookies_browser
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def is_cancelled(self) -> bool:
+        return self._cancelled
+
+    def run(self):
+        from services.media_downloader import download_media
+
+        result = download_media(
+            self.url,
+            output_dir=self.output_dir,
+            format_key=self.format_key,
+            cookies_browser=self.cookies_browser,
+            on_status=self.status_updated.emit,
+            on_progress=self.progress_updated.emit,
+            cancel_check=self.is_cancelled,
+        )
+        self.finished.emit(result)
