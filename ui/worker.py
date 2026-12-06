@@ -211,3 +211,124 @@ class MediaDownloadWorker(QThread):
             cancel_check=self.is_cancelled,
         )
         self.finished.emit(result)
+
+
+class ImageGenWorker(QThread):
+    status_updated = pyqtSignal(str)
+    finished = pyqtSignal(object)
+
+    def __init__(
+        self,
+        prompt: str,
+        model_name: str,
+        pipeline_type: str = "sdxl",
+        negative_prompt: str = "",
+        width: int = 1024,
+        height: int = 1024,
+        steps: int = 25,
+        cfg: float = 6.5,
+        seed: int = -1,
+        output_dir: str = "",
+    ):
+        super().__init__()
+        self.prompt = prompt
+        self.model_name = model_name
+        self.pipeline_type = pipeline_type
+        self.negative_prompt = negative_prompt
+        self.width = width
+        self.height = height
+        self.steps = steps
+        self.cfg = cfg
+        self.seed = seed
+        self.output_dir = output_dir
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def is_cancelled(self) -> bool:
+        return self._cancelled
+
+    def run(self):
+        from services.image_generator import generate_image
+
+        result = generate_image(
+            prompt=self.prompt,
+            model_name=self.model_name,
+            pipeline_type=self.pipeline_type,
+            negative_prompt=self.negative_prompt,
+            width=self.width,
+            height=self.height,
+            steps=self.steps,
+            cfg=self.cfg,
+            seed=self.seed,
+            output_dir=self.output_dir,
+            on_status=self.status_updated.emit,
+            cancel_check=self.is_cancelled,
+        )
+        self.finished.emit(result)
+
+
+class VideoGenWorker(QThread):
+    status_updated = pyqtSignal(str)
+    finished = pyqtSignal(object)
+
+    def __init__(
+        self,
+        prompt: str,
+        model_name: str,
+        pipeline_type: str = "wan",
+        negative_prompt: str = "",
+        start_image_path: str = "",
+        width: int = 832,
+        height: int = 480,
+        length: int = 49,
+        fps: int = 16,
+        steps: int = 20,
+        cfg: float = 5.0,
+        seed: int = -1,
+        output_dir: str = "",
+    ):
+        super().__init__()
+        self.prompt = prompt
+        self.model_name = model_name
+        self.pipeline_type = pipeline_type
+        self.negative_prompt = negative_prompt
+        self.start_image_path = start_image_path
+        self.width = width
+        self.height = height
+        self.length = length
+        self.fps = fps
+        self.steps = steps
+        self.cfg = cfg
+        self.seed = seed
+        self.output_dir = output_dir
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def is_cancelled(self) -> bool:
+        return self._cancelled
+
+    def run(self):
+        from services.video_generator import generate_video
+
+        result = generate_video(
+            prompt=self.prompt,
+            model_name=self.model_name,
+            pipeline_type=self.pipeline_type,
+            negative_prompt=self.negative_prompt,
+            start_image_path=self.start_image_path,
+            width=self.width,
+            height=self.height,
+            length=self.length,
+            fps=self.fps,
+            steps=self.steps,
+            cfg=self.cfg,
+            seed=self.seed,
+            output_dir=self.output_dir,
+            on_status=self.status_updated.emit,
+            cancel_check=self.is_cancelled,
+        )
+        self.finished.emit(result)

@@ -13,8 +13,10 @@ from ui.controller import UIController
 from ui.components.chat_bubble import ChatBubble
 from ui.components.download_tab import MediaDownloaderTab
 from ui.components.floating_pill import FloatingPill
+from ui.components.image_gen_tab import ImageGenTab
 from ui.components.mic_button import MicButton
 from ui.components.settings_dialog import SettingsDialog
+from ui.components.video_gen_tab import VideoGenTab
 from ui.worker import Worker, VoiceWorker, WakeWordWorker, ProactiveReminderWorker
 
 
@@ -100,6 +102,20 @@ class MainWindow(QWidget):
         self.downloads_btn.setToolTip("Download media from YouTube, Facebook, Instagram, Threads, X, Reddit & /share/ links")
         self.downloads_btn.clicked.connect(self.open_downloads_tab)
         sb_layout.addWidget(self.downloads_btn)
+
+        self.image_gen_btn = QPushButton("🖼  Image Gen")
+        self.image_gen_btn.setObjectName("sidebarNavBtn")
+        self.image_gen_btn.setCheckable(True)
+        self.image_gen_btn.setToolTip("Generate images locally via ComfyUI (SDXL / FLUX)")
+        self.image_gen_btn.clicked.connect(self.open_image_gen_tab)
+        sb_layout.addWidget(self.image_gen_btn)
+
+        self.video_gen_btn = QPushButton("🎬  Video Gen")
+        self.video_gen_btn.setObjectName("sidebarNavBtn")
+        self.video_gen_btn.setCheckable(True)
+        self.video_gen_btn.setToolTip("Generate videos locally via ComfyUI (Wan 2.1/2.2 / LTX-Video)")
+        self.video_gen_btn.clicked.connect(self.open_video_gen_tab)
+        sb_layout.addWidget(self.video_gen_btn)
 
         proj_hdr = QHBoxLayout()
         proj_hdr.setContentsMargins(4, 4, 2, 0)
@@ -257,6 +273,15 @@ class MainWindow(QWidget):
         self.download_tab.status_changed.connect(self.status.setText)
         self.download_tab.open_accounts_requested.connect(lambda: self.open_settings(initial_tab=3))
         self.main_stack.addWidget(self.download_tab)
+
+        self.image_gen_tab = ImageGenTab(self)
+        self.image_gen_tab.status_changed.connect(self.status.setText)
+        self.image_gen_tab.send_to_video_requested.connect(self._send_image_to_video)
+        self.main_stack.addWidget(self.image_gen_tab)
+
+        self.video_gen_tab = VideoGenTab(self)
+        self.video_gen_tab.status_changed.connect(self.status.setText)
+        self.main_stack.addWidget(self.video_gen_tab)
 
         self.main_stack.setCurrentIndex(0)
         layout.addWidget(self.main_stack, 1)
@@ -561,8 +586,7 @@ class MainWindow(QWidget):
         self.refresh_history_sidebar()
 
     def _on_tree_item_clicked(self, item: QTreeWidgetItem, _col: int):
-        self.main_stack.setCurrentIndex(0)
-        self.downloads_btn.setChecked(False)
+        self._switch_main_tab(0)
         data = item.data(0, Qt.ItemDataRole.UserRole) or {}
         kind = data.get("type")
         if kind == "project":
@@ -626,15 +650,35 @@ class MainWindow(QWidget):
                 w.setParent(None)
                 w.deleteLater()
 
+    def _switch_main_tab(self, index: int):
+        self.main_stack.setCurrentIndex(index)
+        self.downloads_btn.setChecked(index == 1)
+        self.image_gen_btn.setChecked(index == 2)
+        self.video_gen_btn.setChecked(index == 3)
+
     def open_downloads_tab(self):
-        self.main_stack.setCurrentIndex(1)
-        self.downloads_btn.setChecked(True)
+        self._switch_main_tab(1)
         self.status.setText("Media Downloader")
         self.download_tab.url_input.setFocus()
 
+    def open_image_gen_tab(self):
+        self._switch_main_tab(2)
+        self.status.setText("Image Generation")
+        self.image_gen_tab.refresh_models()
+        self.image_gen_tab.prompt_input.setFocus()
+
+    def open_video_gen_tab(self):
+        self._switch_main_tab(3)
+        self.status.setText("Video Generation")
+        self.video_gen_tab.refresh_models()
+        self.video_gen_tab.prompt_input.setFocus()
+
+    def _send_image_to_video(self, image_path: str):
+        self.video_gen_tab.set_start_image(image_path)
+        self.open_video_gen_tab()
+
     def start_new_chat(self):
-        self.main_stack.setCurrentIndex(0)
-        self.downloads_btn.setChecked(False)
+        self._switch_main_tab(0)
         self.controller.new_chat()
         self._clear_chat_bubbles()
         self.welcome_label.setText(self._welcome_text())
