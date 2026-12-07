@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 
 from engine.conversation_manager import ConversationManager
+from utils.paths import app_data_path, get_config_path, resource_path
 
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
@@ -42,7 +43,11 @@ class UIController:
     def get_voice_settings(self):
         voice = self._tts.voice if self._tts is not None else "en-US-JennyNeural"
         use_cloning = self._tts.use_voice_cloning if self._tts is not None else True
-        voice_sample = self._tts.voice_sample if self._tts is not None else "audio/voices/Starling.wav"
+        voice_sample = (
+            self._tts.voice_sample
+            if self._tts is not None
+            else str(resource_path("audio/voices/Starling.wav"))
+        )
         device = self._stt.device if self._stt is not None else None
         return voice, device, use_cloning, voice_sample
 
@@ -58,11 +63,13 @@ class UIController:
 
         self._stt.device = device
 
-        cfg_path = Path("config/model_config.json")
-        if cfg_path.exists():
-            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        read_cfg_path = get_config_path("config/model_config.json")
+        if read_cfg_path.exists():
+            cfg = json.loads(read_cfg_path.read_text(encoding="utf-8"))
             cfg.setdefault("routing", {}).setdefault("conversation", {})["model"] = conversation_model
-            cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+            write_cfg_path = app_data_path("config/model_config.json")
+            write_cfg_path.parent.mkdir(parents=True, exist_ok=True)
+            write_cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
             self.manager.llm.model_config = cfg
             self.manager.llm.routing = cfg.get("routing", {})
 

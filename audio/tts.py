@@ -1,8 +1,11 @@
 import asyncio
 import os
 import queue
+import tempfile
 import threading
 import uuid
+
+from utils.paths import resource_path
 
 import av
 import edge_tts
@@ -26,7 +29,8 @@ class TextToSpeech:
     ):
         self.voice = voice
         self.use_voice_cloning = use_voice_cloning
-        self.voice_sample = voice_sample if os.path.exists(voice_sample) else None
+        resolved_sample = voice_sample if os.path.exists(voice_sample) else str(resource_path(voice_sample))
+        self.voice_sample = resolved_sample if os.path.exists(resolved_sample) else None
         self._xtts = None
         self._stop_event = threading.Event()
         self._done_event = threading.Event()
@@ -85,8 +89,9 @@ class TextToSpeech:
         Synthesizes text to (float32_audio_array, sample_rate), or returns None
         if neural synthesis failed.
         """
-        filename = f"temp_{uuid.uuid4().hex}.mp3"
-        wav_file = f"temp_{uuid.uuid4().hex}.wav"
+        tmp_dir = tempfile.gettempdir()
+        filename = os.path.join(tmp_dir, f"luna_tts_{uuid.uuid4().hex}.mp3")
+        wav_file = os.path.join(tmp_dir, f"luna_tts_{uuid.uuid4().hex}.wav")
         try:
             if self.use_voice_cloning and self._try_xtts(text, wav_file):
                 # Read WAV directly via soundfile to avoid PyAV int16/float conversion static

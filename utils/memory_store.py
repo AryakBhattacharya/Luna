@@ -11,8 +11,9 @@ class MemoryStore:
 
     def __init__(self, db_path: str = None):
         if db_path is None:
-            base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            db_path = os.path.join(base_dir, "core", "state", "luna_memory.db")
+            from utils.paths import app_data_path
+
+            db_path = str(app_data_path("core/state/luna_memory.db"))
         parent = os.path.dirname(db_path)
         if parent:
             os.makedirs(parent, exist_ok=True)

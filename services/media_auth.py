@@ -12,7 +12,9 @@ from typing import Optional
 import httpx
 
 
-BASE_STATE_DIR = Path(__file__).resolve().parent.parent / "core" / "state"
+from utils.paths import app_data_path
+
+BASE_STATE_DIR = app_data_path("core/state")
 CREDENTIALS_PATH = BASE_STATE_DIR / "media_credentials.json"
 BROWSER_PROFILE_DIR = BASE_STATE_DIR / "media_browser_profile"
 COOKIES_TXT_PATH = BASE_STATE_DIR / "media_cookies.txt"

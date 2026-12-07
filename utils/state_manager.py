@@ -9,8 +9,9 @@ class StateManager:
 
     @staticmethod
     def _get_state_path():
-        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        return os.path.join(base_dir, "core", "state", "persistent_state.json")
+        from utils.paths import app_data_path
+
+        return str(app_data_path("core/state/persistent_state.json"))
 
     @classmethod
     def load_state(cls):
@@ -25,6 +26,7 @@ class StateManager:
     @classmethod
     def save_state(cls, state: dict):
         path = cls._get_state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
 
         with open(path, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2)

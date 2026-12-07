@@ -149,8 +149,8 @@ class EvolutionEngine:
     # ==============================
 
     def _load_schema(self):
-        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        path = os.path.join(base_dir, "core/schemas/personality_state_schema.json")
+        from utils.paths import resource_path
 
+        path = resource_path("core/schemas/personality_state_schema.json")
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)

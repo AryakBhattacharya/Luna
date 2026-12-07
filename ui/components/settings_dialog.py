@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from utils.paths import get_config_path, resource_path
 from PyQt6.QtCore import QSettings, Qt
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QComboBox,
@@ -56,7 +57,7 @@ class SettingsDialog(QDialog):
         form = QFormLayout(voice_tab)
 
         self.voice_combo = QComboBox()
-        voices_dir = Path("audio/voices")
+        voices_dir = resource_path("audio/voices")
         if voices_dir.exists():
             for wav in sorted(voices_dir.glob("*.wav")):
                 self.voice_combo.addItem(f"Clone: {wav.stem} ({wav.name})", f"clone:{wav.as_posix()}")
@@ -83,7 +84,7 @@ class SettingsDialog(QDialog):
 
         self.model_combo = QComboBox()
         self.model_combo.addItems(CONVERSATION_MODELS)
-        cfg_path = Path("config/model_config.json")
+        cfg_path = get_config_path("config/model_config.json")
         if cfg_path.exists():
             try:
                 cfg = json.loads(cfg_path.read_text(encoding="utf-8"))

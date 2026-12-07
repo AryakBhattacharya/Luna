@@ -9,12 +9,14 @@ class EventLogger:
     """
 
     def __init__(self):
-        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        self.log_path = os.path.join(base_dir, "core/state/interaction_log.json")
+        from utils.paths import app_data_path
+
+        self.log_path = str(app_data_path("core/state/interaction_log.json"))
 
     def log_event(self, event: dict):
 
         if not os.path.exists(self.log_path):
+            os.makedirs(os.path.dirname(self.log_path), exist_ok=True)
             with open(self.log_path, "w", encoding="utf-8") as f:
                 json.dump([], f)
 

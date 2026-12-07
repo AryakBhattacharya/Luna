@@ -379,7 +379,11 @@ class ConversationManager:
         ).strip()
 
     def _load_file(self, path):
-        with open(path, "r", encoding="utf-8") as f:
+        import os
+        from utils.paths import resource_path
+
+        resolved = path if os.path.exists(path) else str(resource_path(path))
+        with open(resolved, "r", encoding="utf-8") as f:
             return f.read()
 
     # =========================================

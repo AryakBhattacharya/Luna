@@ -11,9 +11,11 @@ SCOPES = [
     "https://www.googleapis.com/auth/tasks",
 ]
 
-TOKEN_PATH = "services/token.pickle"
-CREDENTIALS_PATH = "services/credentials.json"
-ACCOUNT_CACHE_PATH = "services/google_account.json"
+from utils.paths import app_data_path
+
+TOKEN_PATH = str(app_data_path("services/token.pickle"))
+CREDENTIALS_PATH = str(app_data_path("services/credentials.json"))
+ACCOUNT_CACHE_PATH = str(app_data_path("services/google_account.json"))
 _cached_creds = None
 
 

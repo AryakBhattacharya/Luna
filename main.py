@@ -1,12 +1,35 @@
+import ctypes
+from ctypes import wintypes
+import faulthandler
+import os
+import sys
+import traceback
+
+from utils.paths import app_data_path, is_frozen, resource_path
+
+
+def _setup_frozen_logging():
+    """Ensure stdout/stderr and native faulthandler write to a log file when windowed."""
+    if not is_frozen():
+        return None
+    log_path = app_data_path("luna.log")
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_file = open(log_path, "w", encoding="utf-8", buffering=1)
+    if sys.stdout is None:
+        sys.stdout = log_file
+    if sys.stderr is None:
+        sys.stderr = log_file
+    faulthandler.enable(file=log_file)
+    return log_file
+
+
+_LOG_FILE = _setup_frozen_logging()
+
 # Import torch before PyQt6 on Windows to avoid c10.dll WinError 1114
 try:
     import torch  # noqa: F401
-except Exception:
-    pass
-
-import ctypes
-from ctypes import wintypes
-import sys
+except Exception as _torch_err:
+    print(f"[startup] torch import warning: {_torch_err!r}")
 
 from PyQt6.QtCore import QAbstractNativeEventFilter
 from PyQt6.QtGui import QFont
@@ -40,7 +63,7 @@ def main():
     app.setFont(QFont("Segoe UI", 10))
     app.setQuitOnLastWindowClosed(False)
 
-    with open("ui/styles/themes.qss", "r", encoding="utf-8") as f:
+    with open(resource_path("ui/styles/themes.qss"), "r", encoding="utf-8") as f:
         app.setStyleSheet(f.read())
 
     window = MainWindow()
@@ -58,4 +81,19 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        tb = traceback.format_exc()
+        if _LOG_FILE is not None:
+            _LOG_FILE.write(tb)
+            _LOG_FILE.flush()
+        else:
+            print(tb, file=sys.stderr)
+        ctypes.windll.user32.MessageBoxW(
+            None,
+            f"Luna failed to start:\n\n{tb[-800:]}",
+            "Luna Startup Error",
+            0x10,
+        )
+        sys.exit(1)
