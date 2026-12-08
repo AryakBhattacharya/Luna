@@ -36,6 +36,45 @@ class VideoGenResult:
     error: str = ""
 
 
+def _target_720p_size(width: int, height: int) -> tuple[int, int]:
+    if width > height:
+        return 1280, 720
+    if height > width:
+        return 720, 1280
+    return 720, 720
+
+
+def _attach_video_output(workflow: dict, decode_node_id: str, width: int, height: int, fps: int, prefix: str, upscale_720p: bool):
+    images_ref = [decode_node_id, 0]
+    if upscale_720p:
+        up_w, up_h = _target_720p_size(width, height)
+        workflow["14"] = {
+            "class_type": "ImageScale",
+            "inputs": {
+                "image": images_ref,
+                "upscale_method": "lanczos",
+                "width": up_w,
+                "height": up_h,
+                "crop": "disabled",
+            },
+        }
+        images_ref = ["14", 0]
+
+    workflow["10"] = {
+        "class_type": "CreateVideo",
+        "inputs": {"images": images_ref, "fps": float(fps)},
+    }
+    workflow["11"] = {
+        "class_type": "SaveVideo",
+        "inputs": {
+            "video": ["10", 0],
+            "filename_prefix": prefix,
+            "format": "mp4",
+            "codec": "auto",
+        },
+    }
+
+
 def build_wan_workflow(
     unet_name: str,
     clip_name: str,
@@ -50,6 +89,7 @@ def build_wan_workflow(
     cfg: float,
     seed: int,
     start_image_name: str = "",
+    upscale_720p: bool = False,
 ) -> dict:
     unet_node_type = "UnetLoaderGGUF" if unet_name.lower().endswith(".gguf") else "UNETLoader"
     unet_inputs = {"unet_name": unet_name}
@@ -127,19 +167,7 @@ def build_wan_workflow(
         "class_type": "VAEDecode",
         "inputs": {"samples": ["8", 0], "vae": ["3", 0]},
     }
-    workflow["10"] = {
-        "class_type": "CreateVideo",
-        "inputs": {"images": ["9", 0], "fps": float(fps)},
-    }
-    workflow["11"] = {
-        "class_type": "SaveVideo",
-        "inputs": {
-            "video": ["10", 0],
-            "filename_prefix": "luna_wan",
-            "format": "mp4",
-            "codec": "auto",
-        },
-    }
+    _attach_video_output(workflow, "9", width, height, fps, "luna_wan", upscale_720p)
     return workflow
 
 
@@ -156,6 +184,7 @@ def build_ltx_workflow(
     cfg: float,
     seed: int,
     start_image_name: str = "",
+    upscale_720p: bool = False,
 ) -> dict:
     workflow = {
         "1": {
@@ -249,19 +278,7 @@ def build_ltx_workflow(
         "class_type": "VAEDecode",
         "inputs": {"samples": ["8", 0], "vae": ["1", 2]},
     }
-    workflow["10"] = {
-        "class_type": "CreateVideo",
-        "inputs": {"images": ["9", 0], "fps": float(fps)},
-    }
-    workflow["11"] = {
-        "class_type": "SaveVideo",
-        "inputs": {
-            "video": ["10", 0],
-            "filename_prefix": "luna_ltx",
-            "format": "mp4",
-            "codec": "auto",
-        },
-    }
+    _attach_video_output(workflow, "9", width, height, fps, "luna_ltx", upscale_720p)
     return workflow
 
 
@@ -279,9 +296,11 @@ def generate_video(
     cfg: float = 5.0,
     seed: int = -1,
     output_dir: str = "",
+    upscale_720p: bool = False,
     unload_ollama: bool = True,
     free_comfy_after: bool = True,
     on_status=None,
+    on_progress=None,
     cancel_check=None,
 ) -> VideoGenResult:
     prompt = (prompt or "").strip()
@@ -342,6 +361,7 @@ def generate_video(
                 cfg=cfg,
                 seed=actual_seed,
                 start_image_name=uploaded_img,
+                upscale_720p=upscale_720p,
             )
         else:
             wan_clip = next((e for e in encoders if "umt5" in e.lower() or "wan" in e.lower()), "")
@@ -367,12 +387,17 @@ def generate_video(
                 cfg=cfg,
                 seed=actual_seed,
                 start_image_name=uploaded_img,
+                upscale_720p=upscale_720p,
             )
 
         if on_status:
             on_status("Queueing video workflow...")
-        prompt_id = client.queue_prompt(workflow)
-        history = client.wait_for_prompt(prompt_id, on_status=on_status, cancel_check=cancel_check)
+        history = client.run_workflow(
+            workflow,
+            on_status=on_status,
+            on_progress=on_progress,
+            cancel_check=cancel_check,
+        )
 
         saved_files = []
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -397,6 +422,7 @@ def generate_video(
                 error="ComfyUI finished without returning any output video.",
             )
 
+        out_w, out_h = _target_720p_size(width, height) if upscale_720p else (width, height)
         return VideoGenResult(
             success=True,
             prompt=prompt,
@@ -404,8 +430,8 @@ def generate_video(
             file_path=saved_files[0],
             file_paths=saved_files,
             seed=actual_seed,
-            width=width,
-            height=height,
+            width=out_w,
+            height=out_h,
             length=length,
             fps=fps,
         )

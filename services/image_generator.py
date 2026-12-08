@@ -173,6 +173,7 @@ def generate_image(
     unload_ollama: bool = True,
     free_comfy_after: bool = True,
     on_status=None,
+    on_progress=None,
     cancel_check=None,
 ) -> ImageGenResult:
     prompt = (prompt or "").strip()
@@ -243,8 +244,12 @@ def generate_image(
 
         if on_status:
             on_status("Queueing image workflow...")
-        prompt_id = client.queue_prompt(workflow)
-        history = client.wait_for_prompt(prompt_id, on_status=on_status, cancel_check=cancel_check)
+        history = client.run_workflow(
+            workflow,
+            on_status=on_status,
+            on_progress=on_progress,
+            cancel_check=cancel_check,
+        )
 
         saved_files = []
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")

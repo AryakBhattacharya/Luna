@@ -215,6 +215,7 @@ class MediaDownloadWorker(QThread):
 
 class ImageGenWorker(QThread):
     status_updated = pyqtSignal(str)
+    progress_updated = pyqtSignal(int, int)
     finished = pyqtSignal(object)
 
     def __init__(
@@ -264,6 +265,7 @@ class ImageGenWorker(QThread):
             seed=self.seed,
             output_dir=self.output_dir,
             on_status=self.status_updated.emit,
+            on_progress=self.progress_updated.emit,
             cancel_check=self.is_cancelled,
         )
         self.finished.emit(result)
@@ -271,6 +273,7 @@ class ImageGenWorker(QThread):
 
 class VideoGenWorker(QThread):
     status_updated = pyqtSignal(str)
+    progress_updated = pyqtSignal(int, int)
     finished = pyqtSignal(object)
 
     def __init__(
@@ -288,6 +291,7 @@ class VideoGenWorker(QThread):
         cfg: float = 5.0,
         seed: int = -1,
         output_dir: str = "",
+        upscale_720p: bool = False,
     ):
         super().__init__()
         self.prompt = prompt
@@ -303,6 +307,7 @@ class VideoGenWorker(QThread):
         self.cfg = cfg
         self.seed = seed
         self.output_dir = output_dir
+        self.upscale_720p = upscale_720p
         self._cancelled = False
 
     def cancel(self):
@@ -328,7 +333,9 @@ class VideoGenWorker(QThread):
             cfg=self.cfg,
             seed=self.seed,
             output_dir=self.output_dir,
+            upscale_720p=self.upscale_720p,
             on_status=self.status_updated.emit,
+            on_progress=self.progress_updated.emit,
             cancel_check=self.is_cancelled,
         )
         self.finished.emit(result)

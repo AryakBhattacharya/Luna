@@ -1,6 +1,7 @@
 """Shared HTTP client and process manager for local ComfyUI generation."""
 
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -8,6 +9,7 @@ import time
 import uuid
 
 import httpx
+from websockets.sync.client import connect as ws_connect
 
 DEFAULT_COMFY_URL = os.getenv("COMFYUI_URL", "http://127.0.0.1:8188").rstrip("/")
 DEFAULT_COMFY_DIR = os.getenv("COMFYUI_DIR", r"F:\Luna Models\ComfyUI")
@@ -36,7 +38,7 @@ class ComfyClient:
         except Exception:
             return False
 
-    def start_server(self, on_status=None, wait_seconds: int = 45) -> tuple[bool, str]:
+    def start_server(self, on_status=None, wait_seconds: int = 120) -> tuple[bool, str]:
         """Start ComfyUI headless in the background with --lowvram if not already running."""
         if self.is_running():
             return True, "ComfyUI is already running."
@@ -48,16 +50,16 @@ class ComfyClient:
 
         venv_python = comfy_path / "venv" / "Scripts" / "python.exe"
         python_exe = str(venv_python) if venv_python.exists() else "python"
+        log_path = comfy_path / "comfyui_luna.log"
 
         if on_status:
             on_status("Starting local ComfyUI server (--lowvram)...")
 
-        creationflags = 0
-        if os.name == "nt":
-            creationflags = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS
+        creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
         try:
-            subprocess.Popen(
+            log_fh = open(log_path, "w", encoding="utf-8", errors="replace")
+            proc = subprocess.Popen(
                 [
                     python_exe,
                     str(main_py),
@@ -70,10 +72,11 @@ class ComfyClient:
                     "auto",
                 ],
                 cwd=str(comfy_path),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
                 creationflags=creationflags,
             )
+            log_fh.close()
         except Exception as exc:
             return False, f"Failed to launch ComfyUI: {exc}"
 
@@ -81,9 +84,17 @@ class ComfyClient:
         while time.time() < deadline:
             if self.is_running(timeout=1.5):
                 return True, "ComfyUI started."
+            if proc.poll() is not None:
+                tail = ""
+                try:
+                    lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                    tail = "\n".join(lines[-8:])
+                except Exception:
+                    pass
+                return False, f"ComfyUI exited early (code {proc.returncode}).\n{tail}".strip()
             time.sleep(1.0)
 
-        return False, "ComfyUI started but did not respond in time. Check F:\\Luna Models\\ComfyUI\\venv."
+        return False, f"ComfyUI did not respond within {wait_seconds}s. Check {log_path}."
 
     def list_models(self, folder: str) -> list[str]:
         """List available models in a ComfyUI models subfolder (via API or disk fallback)."""
@@ -167,6 +178,78 @@ class ComfyClient:
         if data.get("node_errors"):
             raise RuntimeError(f"ComfyUI node errors: {data['node_errors']}")
         return data["prompt_id"]
+
+    def run_workflow(
+        self,
+        workflow: dict,
+        on_status=None,
+        on_progress=None,
+        cancel_check=None,
+        timeout: float = 1800.0,
+    ) -> dict:
+        """Queue a workflow and stream step-by-step progress over ComfyUI's WebSocket."""
+        ws_url = self.base_url.replace("http://", "ws://").replace("https://", "wss://")
+        ws_url = f"{ws_url}/ws?clientId={self.client_id}"
+
+        try:
+            with ws_connect(ws_url, open_timeout=5, close_timeout=1) as ws:
+                prompt_id = self.queue_prompt(workflow)
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    if cancel_check and cancel_check():
+                        self.interrupt()
+                        raise RuntimeError("Generation cancelled.")
+
+                    try:
+                        raw = ws.recv(timeout=1.0)
+                    except TimeoutError:
+                        # Check history in case execution finished without a final ws message
+                        hist_resp = httpx.get(f"{self.base_url}/history/{prompt_id}", timeout=5.0)
+                        if hist_resp.status_code == 200 and prompt_id in hist_resp.json():
+                            entry = hist_resp.json()[prompt_id]
+                            if entry.get("outputs"):
+                                return entry
+                        continue
+
+                    if isinstance(raw, bytes):
+                        continue
+
+                    msg = json.loads(raw)
+                    msg_type = msg.get("type")
+                    data = msg.get("data", {})
+                    if data.get("prompt_id") and data.get("prompt_id") != prompt_id:
+                        continue
+
+                    if msg_type == "progress":
+                        val = int(data.get("value", 0))
+                        mx = int(data.get("max", 0))
+                        if mx > 0:
+                            if on_progress:
+                                on_progress(val, mx)
+                            if on_status:
+                                on_status(f"Generating: {val}/{mx} steps")
+                    elif msg_type == "executing":
+                        if data.get("node") is None and data.get("prompt_id") == prompt_id:
+                            break
+                    elif msg_type == "execution_error":
+                        raise RuntimeError(
+                            data.get("exception_message") or f"ComfyUI execution error: {data}"
+                        )
+
+                hist_resp = httpx.get(f"{self.base_url}/history/{prompt_id}", timeout=10.0)
+                if hist_resp.status_code == 200 and prompt_id in hist_resp.json():
+                    return hist_resp.json()[prompt_id]
+                return self.wait_for_prompt(
+                    prompt_id, on_status=on_status, cancel_check=cancel_check, timeout=60.0
+                )
+        except RuntimeError:
+            raise
+        except Exception:
+            # Fallback to HTTP polling if WebSocket connection fails
+            prompt_id = self.queue_prompt(workflow)
+            return self.wait_for_prompt(
+                prompt_id, on_status=on_status, cancel_check=cancel_check, timeout=timeout
+            )
 
     def wait_for_prompt(
         self,

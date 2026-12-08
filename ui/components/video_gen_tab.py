@@ -1,7 +1,10 @@
 import os
 import subprocess
-from PyQt6.QtCore import QSettings, Qt, pyqtSignal
+from PyQt6.QtCore import QSettings, Qt, QUrl, pyqtSignal
+from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PyQt6.QtMultimediaWidgets import QVideoWidget
 from PyQt6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -12,7 +15,7 @@ from PyQt6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
-    QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -27,68 +30,6 @@ from services.video_generator import (
 from ui.worker import VideoGenWorker
 
 
-class _VideoHistoryCard(QFrame):
-    """Card displaying a generated video result."""
-
-    def __init__(self, result: VideoGenResult, parent=None):
-        super().__init__(parent)
-        self.setObjectName("downloadCard")
-        self._file_path = result.file_path
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(10)
-
-        info_col = QVBoxLayout()
-        info_col.setSpacing(3)
-
-        top_row = QHBoxLayout()
-        top_row.setSpacing(8)
-        badge = QLabel(result.model or "Video")
-        badge.setObjectName("platformBadge")
-        top_row.addWidget(badge)
-
-        prompt_lbl = QLabel(result.prompt)
-        prompt_lbl.setStyleSheet("font-weight: 600; color: #E5E7EB;")
-        prompt_lbl.setWordWrap(True)
-        top_row.addWidget(prompt_lbl, 1)
-        info_col.addLayout(top_row)
-
-        if result.success:
-            sub = QLabel(
-                f"{result.width}×{result.height} | {result.length} frames @ {result.fps}fps | {result.file_path}"
-            )
-            sub.setStyleSheet("color: #9CA3AF; font-size: 8.5pt;")
-            sub.setWordWrap(True)
-            info_col.addWidget(sub)
-        else:
-            err = QLabel(result.error or "Video generation failed")
-            err.setStyleSheet("color: #F87171; font-size: 8.5pt;")
-            err.setWordWrap(True)
-            info_col.addWidget(err)
-
-        layout.addLayout(info_col, 1)
-
-        if result.success and result.file_path and os.path.exists(result.file_path):
-            open_btn = QPushButton("Play Video")
-            open_btn.setObjectName("secondaryBtn")
-            open_btn.clicked.connect(self._open_file)
-            layout.addWidget(open_btn)
-
-            folder_btn = QPushButton("Folder")
-            folder_btn.setObjectName("secondaryBtn")
-            folder_btn.clicked.connect(self._open_folder)
-            layout.addWidget(folder_btn)
-
-    def _open_file(self):
-        if self._file_path and os.path.exists(self._file_path):
-            os.startfile(self._file_path)
-
-    def _open_folder(self):
-        if self._file_path and os.path.exists(self._file_path):
-            subprocess.Popen(["explorer", "/select,", os.path.normpath(self._file_path)])
-
-
 class VideoGenTab(QWidget):
     """Dedicated local video generation tab backed by ComfyUI (Wan 2.1/2.2 & LTX-Video)."""
 
@@ -99,10 +40,11 @@ class VideoGenTab(QWidget):
         self._settings = QSettings("Luna", "VideoGen")
         self._worker: VideoGenWorker | None = None
         self._client = ComfyClient()
+        self._current_video_path: str = ""
 
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 12, 20, 12)
-        root.setSpacing(12)
+        root.setSpacing(10)
 
         # Header
         hdr_row = QHBoxLayout()
@@ -130,13 +72,13 @@ class VideoGenTab(QWidget):
         card = QFrame()
         card.setObjectName("downloadCard")
         v_layout = QVBoxLayout(card)
-        v_layout.setContentsMargins(14, 14, 14, 14)
-        v_layout.setSpacing(10)
+        v_layout.setContentsMargins(14, 12, 14, 12)
+        v_layout.setSpacing(8)
 
         self.prompt_input = QPlainTextEdit()
         self.prompt_input.setObjectName("chatInput")
         self.prompt_input.setPlaceholderText("Describe the video motion, scene, and camera movement...")
-        self.prompt_input.setFixedHeight(78)
+        self.prompt_input.setFixedHeight(70)
         v_layout.addWidget(self.prompt_input)
 
         self.neg_input = QLineEdit()
@@ -181,7 +123,7 @@ class VideoGenTab(QWidget):
 
         row1.addWidget(QLabel("Model:"))
         self.model_combo = QComboBox()
-        self.model_combo.setMinimumWidth(220)
+        self.model_combo.setMinimumWidth(90)
         row1.addWidget(self.model_combo, 1)
 
         row1.addWidget(QLabel("Resolution:"))
@@ -191,7 +133,7 @@ class VideoGenTab(QWidget):
         row1.addWidget(self.res_combo)
         v_layout.addLayout(row1)
 
-        # Row 2: Frames, FPS, Steps, CFG, Seed, Generate
+        # Row 2: Frames, FPS, Steps, CFG, Seed, Upscale, Generate
         row2 = QHBoxLayout()
         row2.setSpacing(10)
 
@@ -227,11 +169,16 @@ class VideoGenTab(QWidget):
         self.seed_spin.setValue(-1)
         row2.addWidget(self.seed_spin)
 
+        self.upscale_chk = QCheckBox("Upscale 720p")
+        self.upscale_chk.setChecked(True)
+        self.upscale_chk.setToolTip("Generate at 480p and upscale to 720p before saving")
+        row2.addWidget(self.upscale_chk)
+
         row2.addStretch()
 
         self.generate_btn = QPushButton("Generate Video")
         self.generate_btn.setObjectName("sendBtn")
-        self.generate_btn.setMinimumWidth(130)
+        self.generate_btn.setMinimumWidth(90)
         self.generate_btn.clicked.connect(self.start_generation)
         row2.addWidget(self.generate_btn)
 
@@ -275,18 +222,52 @@ class VideoGenTab(QWidget):
         self.progress_bar.setFixedHeight(6)
         root.addWidget(self.progress_bar)
 
-        # History list
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.history_container = QWidget()
-        self.history_layout = QVBoxLayout(self.history_container)
-        self.history_layout.setContentsMargins(0, 0, 0, 0)
-        self.history_layout.setSpacing(8)
-        self.history_layout.addStretch()
-        scroll.setWidget(self.history_container)
-        root.addWidget(scroll, 1)
+        # Video Preview Player + Action Buttons
+        preview_card = QFrame()
+        preview_card.setObjectName("downloadCard")
+        pv_layout = QVBoxLayout(preview_card)
+        pv_layout.setContentsMargins(12, 12, 12, 12)
+        pv_layout.setSpacing(10)
 
+        self.video_widget = QVideoWidget()
+        self.video_widget.setMinimumHeight(120)
+        self.video_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.video_widget.setStyleSheet("background-color: #111827; border: 1px solid #374151; border-radius: 8px;")
+        pv_layout.addWidget(self.video_widget, 1)
+
+        self.audio_output = QAudioOutput(self)
+        self.media_player = QMediaPlayer(self)
+        self.media_player.setAudioOutput(self.audio_output)
+        self.media_player.setVideoOutput(self.video_widget)
+        self.media_player.setLoops(QMediaPlayer.Loops.Infinite)
+        self.media_player.playbackStateChanged.connect(self._on_playback_state_changed)
+
+        actions_row = QHBoxLayout()
+        actions_row.setSpacing(10)
+        actions_row.addStretch()
+
+        self.play_btn = QPushButton("Play")
+        self.play_btn.setObjectName("secondaryBtn")
+        self.play_btn.setEnabled(False)
+        self.play_btn.clicked.connect(self._toggle_playback)
+        actions_row.addWidget(self.play_btn)
+
+        self.open_btn = QPushButton("Open")
+        self.open_btn.setObjectName("secondaryBtn")
+        self.open_btn.setEnabled(False)
+        self.open_btn.clicked.connect(self._open_file)
+        actions_row.addWidget(self.open_btn)
+
+        self.folder_btn = QPushButton("Folder")
+        self.folder_btn.setObjectName("secondaryBtn")
+        self.folder_btn.setEnabled(False)
+        self.folder_btn.clicked.connect(self._open_folder)
+        actions_row.addWidget(self.folder_btn)
+
+        actions_row.addStretch()
+        pv_layout.addLayout(actions_row)
+
+        root.addWidget(preview_card, 1)
         self.refresh_models()
 
     def set_start_image(self, path: str):
@@ -327,6 +308,26 @@ class VideoGenTab(QWidget):
             self.dir_input.setText(chosen)
             self._settings.setValue("output_dir", chosen)
 
+    def _toggle_playback(self):
+        if self.media_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self.media_player.pause()
+        else:
+            self.media_player.play()
+
+    def _on_playback_state_changed(self, state):
+        if state == QMediaPlayer.PlaybackState.PlayingState:
+            self.play_btn.setText("Pause")
+        else:
+            self.play_btn.setText("Play")
+
+    def _open_file(self):
+        if self._current_video_path and os.path.exists(self._current_video_path):
+            os.startfile(self._current_video_path)
+
+    def _open_folder(self):
+        if self._current_video_path and os.path.exists(self._current_video_path):
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(self._current_video_path)])
+
     def start_generation(self):
         if self._worker and self._worker.isRunning():
             return
@@ -340,6 +341,7 @@ class VideoGenTab(QWidget):
         width, height = VIDEO_RESOLUTIONS[self.res_combo.currentText()]
         pipeline = self.pipeline_combo.currentData()
 
+        self.media_player.stop()
         self.generate_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
         self.progress_bar.setRange(0, 0)
@@ -360,8 +362,10 @@ class VideoGenTab(QWidget):
             cfg=self.cfg_spin.value(),
             seed=self.seed_spin.value(),
             output_dir=self.dir_input.text(),
+            upscale_720p=self.upscale_chk.isChecked(),
         )
         self._worker.status_updated.connect(self._on_status)
+        self._worker.progress_updated.connect(self._on_progress)
         self._worker.finished.connect(self._on_finished)
         self._worker.start()
 
@@ -374,17 +378,26 @@ class VideoGenTab(QWidget):
         self.status_label.setText(msg)
         self.status_changed.emit(msg)
 
+    def _on_progress(self, step: int, total: int):
+        if total > 0:
+            self.progress_bar.setRange(0, total)
+            self.progress_bar.setValue(step)
+
     def _on_finished(self, result: VideoGenResult):
         self.generate_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(100 if result.success else 0)
 
-        if result.success:
+        if result.success and result.file_path and os.path.exists(result.file_path):
+            self._current_video_path = result.file_path
+            self.media_player.setSource(QUrl.fromLocalFile(result.file_path))
+            self.media_player.play()
+            self.play_btn.setEnabled(True)
+            self.open_btn.setEnabled(True)
+            self.folder_btn.setEnabled(True)
             self.status_label.setText(f"Saved: {os.path.basename(result.file_path)}")
             self.status_changed.emit("Video Ready")
         else:
             self.status_label.setText(result.error or "Video generation failed")
             self.status_changed.emit("Video Generation Failed")
-
-        self.history_layout.insertWidget(0, _VideoHistoryCard(result))

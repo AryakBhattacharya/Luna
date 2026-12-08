@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
-    QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -28,84 +28,6 @@ from services.image_generator import (
 from ui.worker import ImageGenWorker
 
 
-class _ImageHistoryCard(QFrame):
-    """Card displaying a generated image result."""
-
-    use_for_video = pyqtSignal(str)
-
-    def __init__(self, result: ImageGenResult, parent=None):
-        super().__init__(parent)
-        self.setObjectName("downloadCard")
-        self._file_path = result.file_path
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(10)
-
-        if result.success and result.file_path and os.path.exists(result.file_path):
-            thumb = QLabel()
-            thumb.setFixedSize(64, 64)
-            thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            pix = QPixmap(result.file_path).scaled(
-                64, 64, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
-            )
-            thumb.setPixmap(pix)
-            layout.addWidget(thumb)
-
-        info_col = QVBoxLayout()
-        info_col.setSpacing(3)
-
-        top_row = QHBoxLayout()
-        top_row.setSpacing(8)
-        badge = QLabel(result.model or "Image")
-        badge.setObjectName("platformBadge")
-        top_row.addWidget(badge)
-
-        prompt_lbl = QLabel(result.prompt)
-        prompt_lbl.setStyleSheet("font-weight: 600; color: #E5E7EB;")
-        prompt_lbl.setWordWrap(True)
-        top_row.addWidget(prompt_lbl, 1)
-        info_col.addLayout(top_row)
-
-        if result.success:
-            sub = QLabel(f"{result.width}×{result.height} | Seed {result.seed} | {result.file_path}")
-            sub.setStyleSheet("color: #9CA3AF; font-size: 8.5pt;")
-            sub.setWordWrap(True)
-            info_col.addWidget(sub)
-        else:
-            err = QLabel(result.error or "Image generation failed")
-            err.setStyleSheet("color: #F87171; font-size: 8.5pt;")
-            err.setWordWrap(True)
-            info_col.addWidget(err)
-
-        layout.addLayout(info_col, 1)
-
-        if result.success and result.file_path and os.path.exists(result.file_path):
-            video_btn = QPushButton("To Video")
-            video_btn.setObjectName("secondaryBtn")
-            video_btn.setToolTip("Use this image as the starting frame in Video Generation")
-            video_btn.clicked.connect(lambda: self.use_for_video.emit(self._file_path))
-            layout.addWidget(video_btn)
-
-            open_btn = QPushButton("Open")
-            open_btn.setObjectName("secondaryBtn")
-            open_btn.clicked.connect(self._open_file)
-            layout.addWidget(open_btn)
-
-            folder_btn = QPushButton("Folder")
-            folder_btn.setObjectName("secondaryBtn")
-            folder_btn.clicked.connect(self._open_folder)
-            layout.addWidget(folder_btn)
-
-    def _open_file(self):
-        if self._file_path and os.path.exists(self._file_path):
-            os.startfile(self._file_path)
-
-    def _open_folder(self):
-        if self._file_path and os.path.exists(self._file_path):
-            subprocess.Popen(["explorer", "/select,", os.path.normpath(self._file_path)])
-
-
 class ImageGenTab(QWidget):
     """Dedicated local image generation tab backed by ComfyUI."""
 
@@ -117,10 +39,12 @@ class ImageGenTab(QWidget):
         self._settings = QSettings("Luna", "ImageGen")
         self._worker: ImageGenWorker | None = None
         self._client = ComfyClient()
+        self._current_image_path: str = ""
+        self._current_pixmap: QPixmap | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 12, 20, 12)
-        root.setSpacing(12)
+        root.setSpacing(10)
 
         # Header
         hdr_row = QHBoxLayout()
@@ -144,17 +68,17 @@ class ImageGenTab(QWidget):
         hdr_row.addWidget(self.open_models_btn)
         root.addLayout(hdr_row)
 
-        # Prompt Box
+        # Prompt & Controls Card
         prompt_card = QFrame()
         prompt_card.setObjectName("downloadCard")
         p_layout = QVBoxLayout(prompt_card)
-        p_layout.setContentsMargins(14, 14, 14, 14)
-        p_layout.setSpacing(10)
+        p_layout.setContentsMargins(14, 12, 14, 12)
+        p_layout.setSpacing(8)
 
         self.prompt_input = QPlainTextEdit()
         self.prompt_input.setObjectName("chatInput")
         self.prompt_input.setPlaceholderText("Describe the image you want to generate...")
-        self.prompt_input.setFixedHeight(78)
+        self.prompt_input.setFixedHeight(72)
         p_layout.addWidget(self.prompt_input)
 
         self.neg_input = QLineEdit()
@@ -175,7 +99,7 @@ class ImageGenTab(QWidget):
 
         row1.addWidget(QLabel("Model:"))
         self.model_combo = QComboBox()
-        self.model_combo.setMinimumWidth(220)
+        self.model_combo.setMinimumWidth(90)
         row1.addWidget(self.model_combo, 1)
 
         row1.addWidget(QLabel("Size:"))
@@ -185,7 +109,7 @@ class ImageGenTab(QWidget):
         row1.addWidget(self.size_combo)
         p_layout.addLayout(row1)
 
-        # Row 2: Steps, CFG, Seed, Save To, Generate
+        # Row 2: Steps, CFG, Seed, Generate
         row2 = QHBoxLayout()
         row2.setSpacing(10)
 
@@ -212,7 +136,7 @@ class ImageGenTab(QWidget):
 
         self.generate_btn = QPushButton("Generate Image")
         self.generate_btn.setObjectName("sendBtn")
-        self.generate_btn.setMinimumWidth(130)
+        self.generate_btn.setMinimumWidth(90)
         self.generate_btn.clicked.connect(self.start_generation)
         row2.addWidget(self.generate_btn)
 
@@ -256,31 +180,63 @@ class ImageGenTab(QWidget):
         self.progress_bar.setFixedHeight(6)
         root.addWidget(self.progress_bar)
 
-        # Preview + History split
-        content_row = QHBoxLayout()
-        content_row.setSpacing(12)
+        # Full-width Preview + 3 Action Buttons
+        preview_card = QFrame()
+        preview_card.setObjectName("downloadCard")
+        pv_layout = QVBoxLayout(preview_card)
+        pv_layout.setContentsMargins(12, 12, 12, 12)
+        pv_layout.setSpacing(10)
 
         self.preview_label = QLabel("Generated image preview will appear here")
         self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview_label.setMinimumSize(280, 260)
+        self.preview_label.setMinimumHeight(120)
+        self.preview_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.preview_label.setStyleSheet(
             "background-color: #111827; border: 1px solid #374151; border-radius: 8px; color: #6B7280;"
         )
-        content_row.addWidget(self.preview_label, 1)
+        pv_layout.addWidget(self.preview_label, 1)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.history_container = QWidget()
-        self.history_layout = QVBoxLayout(self.history_container)
-        self.history_layout.setContentsMargins(0, 0, 0, 0)
-        self.history_layout.setSpacing(8)
-        self.history_layout.addStretch()
-        scroll.setWidget(self.history_container)
-        content_row.addWidget(scroll, 1)
+        actions_row = QHBoxLayout()
+        actions_row.setSpacing(10)
+        actions_row.addStretch()
 
-        root.addLayout(content_row, 1)
+        self.to_video_btn = QPushButton("To Video")
+        self.to_video_btn.setObjectName("secondaryBtn")
+        self.to_video_btn.setToolTip("Use this image as the starting frame in Video Generation")
+        self.to_video_btn.setEnabled(False)
+        self.to_video_btn.clicked.connect(self._send_to_video)
+        actions_row.addWidget(self.to_video_btn)
+
+        self.open_btn = QPushButton("Open")
+        self.open_btn.setObjectName("secondaryBtn")
+        self.open_btn.setEnabled(False)
+        self.open_btn.clicked.connect(self._open_file)
+        actions_row.addWidget(self.open_btn)
+
+        self.folder_btn = QPushButton("Folder")
+        self.folder_btn.setObjectName("secondaryBtn")
+        self.folder_btn.setEnabled(False)
+        self.folder_btn.clicked.connect(self._open_folder)
+        actions_row.addWidget(self.folder_btn)
+
+        actions_row.addStretch()
+        pv_layout.addLayout(actions_row)
+
+        root.addWidget(preview_card, 1)
         self.refresh_models()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_preview_pixmap()
+
+    def _update_preview_pixmap(self):
+        if self._current_pixmap and not self._current_pixmap.isNull():
+            scaled = self._current_pixmap.scaled(
+                self.preview_label.size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            self.preview_label.setPixmap(scaled)
 
     def refresh_models(self):
         pipeline = self.pipeline_combo.currentData()
@@ -309,6 +265,18 @@ class ImageGenTab(QWidget):
         if chosen:
             self.dir_input.setText(chosen)
             self._settings.setValue("output_dir", chosen)
+
+    def _send_to_video(self):
+        if self._current_image_path and os.path.exists(self._current_image_path):
+            self.send_to_video_requested.emit(self._current_image_path)
+
+    def _open_file(self):
+        if self._current_image_path and os.path.exists(self._current_image_path):
+            os.startfile(self._current_image_path)
+
+    def _open_folder(self):
+        if self._current_image_path and os.path.exists(self._current_image_path):
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(self._current_image_path)])
 
     def start_generation(self):
         if self._worker and self._worker.isRunning():
@@ -342,6 +310,7 @@ class ImageGenTab(QWidget):
             output_dir=self.dir_input.text(),
         )
         self._worker.status_updated.connect(self._on_status)
+        self._worker.progress_updated.connect(self._on_progress)
         self._worker.finished.connect(self._on_finished)
         self._worker.start()
 
@@ -354,26 +323,26 @@ class ImageGenTab(QWidget):
         self.status_label.setText(msg)
         self.status_changed.emit(msg)
 
+    def _on_progress(self, step: int, total: int):
+        if total > 0:
+            self.progress_bar.setRange(0, total)
+            self.progress_bar.setValue(step)
+
     def _on_finished(self, result: ImageGenResult):
         self.generate_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(100 if result.success else 0)
 
-        if result.success:
+        if result.success and result.file_path and os.path.exists(result.file_path):
+            self._current_image_path = result.file_path
+            self._current_pixmap = QPixmap(result.file_path)
+            self._update_preview_pixmap()
+            self.to_video_btn.setEnabled(True)
+            self.open_btn.setEnabled(True)
+            self.folder_btn.setEnabled(True)
             self.status_label.setText(f"Saved: {os.path.basename(result.file_path)}")
             self.status_changed.emit("Image Ready")
-            if result.file_path and os.path.exists(result.file_path):
-                pix = QPixmap(result.file_path).scaled(
-                    self.preview_label.size(),
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-                self.preview_label.setPixmap(pix)
         else:
             self.status_label.setText(result.error or "Generation failed")
             self.status_changed.emit("Image Generation Failed")
-
-        card = _ImageHistoryCard(result)
-        card.use_for_video.connect(self.send_to_video_requested.emit)
-        self.history_layout.insertWidget(0, card)

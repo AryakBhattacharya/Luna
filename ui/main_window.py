@@ -1,23 +1,40 @@
 import os
 from PyQt6.QtWidgets import (
-    QApplication, QWidget, QVBoxLayout, QLineEdit, QPlainTextEdit, QPushButton,
-    QLabel, QHBoxLayout, QScrollArea, QSystemTrayIcon, QMenu, QStyle,
+    QApplication, QWidget, QVBoxLayout, QPlainTextEdit, QPushButton,
+    QLabel, QHBoxLayout, QScrollArea, QSystemTrayIcon, QMenu,
     QFileDialog, QFrame, QMessageBox, QTreeWidget, QTreeWidgetItem,
-    QStackedWidget, QInputDialog, QSizePolicy
+    QStackedWidget, QInputDialog, QSizePolicy, QButtonGroup
 )
-from PyQt6.QtCore import QTimer, pyqtSignal, Qt
+from PyQt6.QtCore import QTimer, pyqtSignal, Qt, QSize, QSettings
 from PyQt6.QtGui import QAction, QKeySequence, QShortcut
 
 from engine.tools.timer_tool import TimerTool
 from ui.controller import UIController
+from ui.components.agent_tab import AgentTab
 from ui.components.chat_bubble import ChatBubble
+from ui.components.command_palette import CommandPalette
 from ui.components.download_tab import MediaDownloaderTab
 from ui.components.floating_pill import FloatingPill
 from ui.components.image_gen_tab import ImageGenTab
+from ui.components.luna_logo import LunaLogoWidget, create_luna_icon
 from ui.components.mic_button import MicButton
 from ui.components.settings_dialog import SettingsDialog
 from ui.components.video_gen_tab import VideoGenTab
+from ui.components.workspaces import (
+    HomeWorkspace, AgentsWorkspace, WorkflowsWorkspace, KnowledgeWorkspace,
+    ToolsWorkspace, ResearchWorkspace, RunsWorkspace, SettingsWorkspace
+)
 from ui.worker import Worker, VoiceWorker, WakeWordWorker, ProactiveReminderWorker
+
+
+class ResponsiveStack(QStackedWidget):
+    """QStackedWidget that does not lock the window to the largest hidden page's minimumSizeHint."""
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(180, 180)
+
+    def sizeHint(self) -> QSize:
+        return QSize(640, 480)
 
 
 class ChatInputEdit(QPlainTextEdit):
@@ -28,7 +45,7 @@ class ChatInputEdit(QPlainTextEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("chatInput")
-        self.setPlaceholderText("Ask anything, or issue a command... (Shift+Enter for new line, Alt+Space to toggle)")
+        self.setPlaceholderText("Message Luna... (Shift+Enter for new line, Alt+Space to toggle)")
         self.setMinimumHeight(34)
         self.setMaximumHeight(120)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
@@ -57,6 +74,18 @@ class ChatInputEdit(QPlainTextEdit):
 class MainWindow(QWidget):
     timer_finished_signal = pyqtSignal(str)
 
+    NAV_ITEMS = [
+        ("home", "⌂", "Home"),
+        ("chat", "💬", "Chat"),
+        ("agents", "🤖", "Agents"),
+        ("workflows", "⚡", "Workflows"),
+        ("knowledge", "📚", "Knowledge"),
+        ("research", "🔎", "Research"),
+        ("tools", "🛠", "Tools"),
+        ("runs", "▶", "Runs"),
+        ("settings", "⚙", "Settings"),
+    ]
+
     def __init__(self):
         super().__init__()
 
@@ -67,6 +96,9 @@ class MainWindow(QWidget):
         self._stream_bubble = None
         self._is_processing = False
         self._cancelled = False
+        self._sidebar_compact = False
+        self._sidebar_user_hidden = False
+
         self.pill = FloatingPill()
         self.pill.clicked.connect(self.toggle_visibility)
 
@@ -75,59 +107,72 @@ class MainWindow(QWidget):
         self.wake_worker.start()
 
         self.setWindowTitle("Luna")
-        self.resize(920, 740)
+        self.setWindowIcon(create_luna_icon(64))
+        self.setMinimumSize(360, 420)
+        self._settings_store = QSettings("Luna", "LunaDesktop")
 
         root_layout = QHBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
 
         # =========================================================
-        # LEFT SIDEBAR: + New Conversation | Projects Tree | Settings
+        # LEFT SIDEBAR: Brand | 9 Workspaces | Projects Tree
         # =========================================================
         self.sidebar = QFrame()
         self.sidebar.setObjectName("sidebar")
-        self.sidebar.setFixedWidth(250)
+        self.sidebar.setMinimumWidth(56)
+        self.sidebar.setMaximumWidth(236)
+        self.sidebar.setFixedWidth(226)
         sb_layout = QVBoxLayout(self.sidebar)
-        sb_layout.setContentsMargins(12, 12, 12, 12)
-        sb_layout.setSpacing(10)
+        sb_layout.setContentsMargins(10, 12, 10, 12)
+        sb_layout.setSpacing(6)
 
-        self.new_chat_btn = QPushButton("+  New Conversation")
-        self.new_chat_btn.setObjectName("newChatBtn")
-        self.new_chat_btn.clicked.connect(self.start_new_chat)
-        sb_layout.addWidget(self.new_chat_btn)
+        # Brand Header
+        brand_row = QHBoxLayout()
+        brand_row.setContentsMargins(4, 2, 4, 8)
+        brand_row.setSpacing(8)
+        self.brand_logo = LunaLogoWidget(size=30, glow=True)
+        brand_row.addWidget(self.brand_logo)
+        self.brand_title = QLabel("LUNA")
+        self.brand_title.setStyleSheet(
+            "font-size: 12pt; font-weight: 700; letter-spacing: 3px; color: #F4F3FA; background: transparent;"
+        )
+        brand_row.addWidget(self.brand_title)
+        brand_row.addStretch()
+        sb_layout.addLayout(brand_row)
 
-        self.downloads_btn = QPushButton("⬇  Downloads")
-        self.downloads_btn.setObjectName("sidebarNavBtn")
-        self.downloads_btn.setCheckable(True)
-        self.downloads_btn.setToolTip("Download media from YouTube, Facebook, Instagram, Threads, X, Reddit & /share/ links")
-        self.downloads_btn.clicked.connect(self.open_downloads_tab)
-        sb_layout.addWidget(self.downloads_btn)
+        # Primary Navigation (9 Workspaces)
+        self._nav_group = QButtonGroup(self)
+        self._nav_buttons = {}
+        for idx, (key, icon, label) in enumerate(self.NAV_ITEMS):
+            btn = QPushButton(f"{icon}  {label}")
+            btn.setObjectName("sidebarNavBtn")
+            btn.setCheckable(True)
+            btn.setToolTip(label)
+            btn.setMinimumHeight(34)
+            btn.clicked.connect(lambda _, k=key: self.navigate_to(k))
+            self._nav_group.addButton(btn, idx)
+            self._nav_buttons[key] = (btn, icon, label)
+            sb_layout.addWidget(btn)
 
-        self.image_gen_btn = QPushButton("🖼  Image Gen")
-        self.image_gen_btn.setObjectName("sidebarNavBtn")
-        self.image_gen_btn.setCheckable(True)
-        self.image_gen_btn.setToolTip("Generate images locally via ComfyUI (SDXL / FLUX)")
-        self.image_gen_btn.clicked.connect(self.open_image_gen_tab)
-        sb_layout.addWidget(self.image_gen_btn)
-
-        self.video_gen_btn = QPushButton("🎬  Video Gen")
-        self.video_gen_btn.setObjectName("sidebarNavBtn")
-        self.video_gen_btn.setCheckable(True)
-        self.video_gen_btn.setToolTip("Generate videos locally via ComfyUI (Wan 2.1/2.2 / LTX-Video)")
-        self.video_gen_btn.clicked.connect(self.open_video_gen_tab)
-        sb_layout.addWidget(self.video_gen_btn)
+        # Projects & Conversations section
+        self.proj_section = QWidget()
+        self.proj_section.setStyleSheet("background: transparent;")
+        ps_l = QVBoxLayout(self.proj_section)
+        ps_l.setContentsMargins(0, 8, 0, 0)
+        ps_l.setSpacing(6)
 
         proj_hdr = QHBoxLayout()
-        proj_hdr.setContentsMargins(4, 4, 2, 0)
-        proj_lbl = QLabel("Projects")
-        proj_lbl.setStyleSheet("color: #6B7280; font-weight: 600; font-size: 9pt;")
+        proj_hdr.setContentsMargins(4, 2, 2, 0)
+        proj_lbl = QLabel("Projects & Chats")
+        proj_lbl.setStyleSheet("color: #A6A8BC; font-weight: 600; font-size: 8.5pt; background: transparent;")
         proj_hdr.addWidget(proj_lbl)
         proj_hdr.addStretch()
 
         self.add_project_btn = QPushButton("+")
         self.add_project_btn.setObjectName("iconBtn")
         self.add_project_btn.setFixedSize(24, 24)
-        self.add_project_btn.setToolTip("Link Project Folder")
+        self.add_project_btn.setToolTip("Link Project Folder (Ctrl+Shift+N)")
         self.add_project_btn.clicked.connect(self.link_project_folder)
         proj_hdr.addWidget(self.add_project_btn)
 
@@ -137,84 +182,214 @@ class MainWindow(QWidget):
         self.remove_project_btn.setToolTip("Unlink Selected Project")
         self.remove_project_btn.clicked.connect(self.unlink_selected_project)
         proj_hdr.addWidget(self.remove_project_btn)
-        sb_layout.addLayout(proj_hdr)
+        ps_l.addLayout(proj_hdr)
 
         self.project_tree = QTreeWidget()
         self.project_tree.setObjectName("projectTree")
         self.project_tree.setHeaderHidden(True)
-        self.project_tree.setIndentation(14)
+        self.project_tree.setIndentation(12)
         self.project_tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.project_tree.customContextMenuRequested.connect(self._on_tree_context_menu)
         self.project_tree.itemClicked.connect(self._on_tree_item_clicked)
-        sb_layout.addWidget(self.project_tree, 1)
+        ps_l.addWidget(self.project_tree, 1)
 
-        self.settings_btn = QPushButton("⚙  Settings")
-        self.settings_btn.setObjectName("sidebarFooterBtn")
-        self.settings_btn.setToolTip("Settings, Google Account & User Profile")
-        self.settings_btn.clicked.connect(self.open_settings)
-        sb_layout.addWidget(self.settings_btn)
+        self.new_project_btn = QPushButton("+  New Project")
+        self.new_project_btn.setObjectName("newChatBtn")
+        self.new_project_btn.clicked.connect(self.link_project_folder)
+        ps_l.addWidget(self.new_project_btn)
 
+        sb_layout.addWidget(self.proj_section, 1)
         root_layout.addWidget(self.sidebar)
 
         # =========================================================
-        # RIGHT MAIN PANE: Minimal Header | Welcome/Chat | Composer
+        # CENTER COLUMN: Global Top Bar + Responsive Workspace Stack
         # =========================================================
-        main_pane = QWidget()
-        layout = QVBoxLayout(main_pane)
-        layout.setContentsMargins(18, 12, 18, 16)
-        layout.setSpacing(10)
+        center_col = QWidget()
+        center_col.setMinimumWidth(200)
+        center_layout = QVBoxLayout(center_col)
+        center_layout.setContentsMargins(0, 0, 0, 0)
+        center_layout.setSpacing(0)
 
-        header = QHBoxLayout()
+        # Top Bar
+        top_bar = QFrame()
+        top_bar.setObjectName("topBar")
+        top_bar.setFixedHeight(46)
+        tb_l = QHBoxLayout(top_bar)
+        tb_l.setContentsMargins(12, 6, 12, 6)
+        tb_l.setSpacing(10)
+
         self.sidebar_btn = QPushButton("☰")
         self.sidebar_btn.setObjectName("iconBtn")
         self.sidebar_btn.setToolTip("Toggle Sidebar")
-        self.sidebar_btn.setFixedSize(28, 28)
-        self.sidebar_btn.clicked.connect(lambda: self.sidebar.setVisible(not self.sidebar.isVisible()))
-        header.addWidget(self.sidebar_btn)
+        self.sidebar_btn.setFixedSize(32, 32)
+        self.sidebar_btn.clicked.connect(self._toggle_sidebar)
+        tb_l.addWidget(self.sidebar_btn)
+
+        self.breadcrumb_lbl = QLabel("Home")
+        self.breadcrumb_lbl.setStyleSheet("font-size: 10.5pt; font-weight: 600; color: #F4F3FA; background: transparent;")
+        tb_l.addWidget(self.breadcrumb_lbl)
+
+        tb_l.addStretch()
+
+        self.cmd_btn = QPushButton("Search or jump...  Ctrl+K")
+        self.cmd_btn.setObjectName("cmdTriggerBtn")
+        self.cmd_btn.setMinimumWidth(140)
+        self.cmd_btn.setMaximumWidth(240)
+        self.cmd_btn.clicked.connect(self.open_command_palette)
+        tb_l.addWidget(self.cmd_btn)
 
         self.status = QLabel("Idle")
-        self.status.setStyleSheet("color: #9CA3AF; font-size: 9.5pt; padding-left: 6px;")
-        header.addWidget(self.status)
-        header.addStretch()
-        layout.addLayout(header)
+        self.status.setObjectName("statusChip")
+        tb_l.addWidget(self.status)
 
-        # Center stack: Welcome view (empty chat) vs Scrollable chat messages
-        self.main_stack = QStackedWidget()
+        self.inspector_btn = QPushButton("◫")
+        self.inspector_btn.setObjectName("iconBtn")
+        self.inspector_btn.setCheckable(True)
+        self.inspector_btn.setFixedSize(32, 32)
+        self.inspector_btn.setToolTip("Toggle Context Inspector")
+        self.inspector_btn.clicked.connect(self._toggle_inspector)
+        tb_l.addWidget(self.inspector_btn)
+
+        center_layout.addWidget(top_bar)
+
+        # Workspace + Optional Right Inspector row
+        body_row = QHBoxLayout()
+        body_row.setContentsMargins(0, 0, 0, 0)
+        body_row.setSpacing(0)
+
+        self.main_stack = ResponsiveStack()
+        self._build_workspaces()
+        body_row.addWidget(self.main_stack, 1)
+
+        # Collapsible Right Inspector
+        self.right_inspector = QFrame()
+        self.right_inspector.setObjectName("rightInspector")
+        self.right_inspector.setFixedWidth(250)
+        self.right_inspector.setVisible(False)
+        ri_l = QVBoxLayout(self.right_inspector)
+        ri_l.setContentsMargins(14, 14, 14, 14)
+        ri_l.setSpacing(10)
+
+        ri_hdr = QLabel("Context Inspector")
+        ri_hdr.setStyleSheet("font-size: 10.5pt; font-weight: 700; color: #F4F3FA; background: transparent;")
+        ri_l.addWidget(ri_hdr)
+
+        self.inspector_proj_lbl = QLabel("Project: General (None)")
+        self.inspector_proj_lbl.setWordWrap(True)
+        self.inspector_proj_lbl.setStyleSheet("color: #C4B5FD; font-size: 9pt; background: transparent;")
+        ri_l.addWidget(self.inspector_proj_lbl)
+
+        self.inspector_model_lbl = QLabel("Model: Auto (Split-Brain)")
+        self.inspector_model_lbl.setWordWrap(True)
+        self.inspector_model_lbl.setStyleSheet("color: #A6A8BC; font-size: 9pt; background: transparent;")
+        ri_l.addWidget(self.inspector_model_lbl)
+
+        self.inspector_attach_lbl = QLabel("Attachments: None")
+        self.inspector_attach_lbl.setWordWrap(True)
+        self.inspector_attach_lbl.setStyleSheet("color: #A6A8BC; font-size: 9pt; background: transparent;")
+        ri_l.addWidget(self.inspector_attach_lbl)
+
+        ri_new_chat = QPushButton("+ New Chat")
+        ri_new_chat.setObjectName("secondaryBtn")
+        ri_new_chat.clicked.connect(self.start_new_chat)
+        ri_l.addWidget(ri_new_chat)
+
+        ri_runs = QPushButton("View Active Runs")
+        ri_runs.setObjectName("secondaryBtn")
+        ri_runs.clicked.connect(lambda: self.navigate_to("runs"))
+        ri_l.addWidget(ri_runs)
+
+        ri_l.addStretch()
+        body_row.addWidget(self.right_inspector)
+
+        center_layout.addLayout(body_row, 1)
+        root_layout.addWidget(center_col, 1)
+
+        # Shortcuts
+        QShortcut(QKeySequence("Escape"), self).activated.connect(self.controller.stop_speaking)
+        QShortcut(QKeySequence("Ctrl+K"), self).activated.connect(self.open_command_palette)
+        QShortcut(QKeySequence("Ctrl+N"), self).activated.connect(self.start_new_chat)
+        QShortcut(QKeySequence("Ctrl+Shift+N"), self).activated.connect(self.link_project_folder)
+        QShortcut(QKeySequence("Ctrl+,"), self).activated.connect(lambda: self.navigate_to("settings"))
+
+        # Timer & proactive calendar notifications
+        self.timer_finished_signal.connect(self._on_timer_finished)
+        TimerTool.set_completion_callback(lambda msg: self.timer_finished_signal.emit(msg))
+
+        self.reminder_worker = ProactiveReminderWorker(interval_seconds=300)
+        self.reminder_worker.reminder_signal.connect(self._on_proactive_reminder)
+        self.reminder_worker.start()
+
+        self._init_tray()
+        self._update_project_pill()
+        self.refresh_history_sidebar()
+        self._restore_window_state()
+
+    def _build_workspaces(self):
+        # 0: Home
+        self.home_ws = HomeWorkspace()
+        self.home_ws.update_greeting(self._profile_name())
+        self.home_ws.model_btn.setText(self._active_model_label())
+        self.home_ws.navigate_requested.connect(self.navigate_to)
+        self.home_ws.prompt_submitted.connect(self._send_from_home)
+        self.home_ws.mic_requested.connect(self.on_mic_clicked)
+        self.home_ws.attach_requested.connect(self.attach_file)
+        self.home_ws.model_menu_requested.connect(self._show_model_menu)
+        self.home_ws.quick_action_requested.connect(self._handle_quick_action)
+        self.main_stack.addWidget(self.home_ws)
+
+        # 1: Chat
         chat_pane = QWidget()
         chat_pane_layout = QVBoxLayout(chat_pane)
-        chat_pane_layout.setContentsMargins(0, 0, 0, 0)
+        chat_pane_layout.setContentsMargins(16, 12, 16, 14)
         chat_pane_layout.setSpacing(10)
 
-        self.center_stack = QStackedWidget()
+        chat_top = QHBoxLayout()
+        self.chat_model_top_btn = QPushButton(self._active_model_label())
+        self.chat_model_top_btn.setObjectName("modelSelectorBtn")
+        self.chat_model_top_btn.clicked.connect(lambda: self._show_model_menu(self.chat_model_top_btn))
+        chat_top.addWidget(self.chat_model_top_btn)
+
+        self.new_chat_top_btn = QPushButton("+ New Chat")
+        self.new_chat_top_btn.setObjectName("secondaryBtn")
+        self.new_chat_top_btn.clicked.connect(self.start_new_chat)
+        chat_top.addWidget(self.new_chat_top_btn)
+        chat_top.addStretch()
+        chat_pane_layout.addLayout(chat_top)
+
+        self.center_stack = ResponsiveStack()
 
         welcome_widget = QWidget()
         w_layout = QVBoxLayout(welcome_widget)
         w_layout.addStretch()
+        w_logo = LunaLogoWidget(size=48, glow=True)
+        w_layout.addWidget(w_logo, 0, Qt.AlignmentFlag.AlignHCenter)
         self.welcome_label = QLabel(self._welcome_text())
         self.welcome_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.welcome_label.setStyleSheet("font-size: 16pt; font-weight: 600; color: #E5E7EB;")
+        self.welcome_label.setWordWrap(True)
+        self.welcome_label.setStyleSheet("font-size: 15pt; font-weight: 600; color: #F4F3FA; margin-top: 8px;")
         w_layout.addWidget(self.welcome_label)
-        self.welcome_sub = QLabel("Link a project folder below or ask Luna to run a task.")
+        self.welcome_sub = QLabel("Link a project folder or ask Luna to run a task.")
         self.welcome_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.welcome_sub.setStyleSheet("font-size: 9.5pt; color: #6B7280; margin-top: 4px;")
+        self.welcome_sub.setWordWrap(True)
+        self.welcome_sub.setStyleSheet("font-size: 9.5pt; color: #A6A8BC; margin-top: 4px;")
         w_layout.addWidget(self.welcome_sub)
         w_layout.addStretch()
         self.center_stack.addWidget(welcome_widget)
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
+        self.scroll.setMinimumSize(0, 0)
         self.chat_container = QWidget()
-        self.chat_layout = QVBoxLayout()
+        self.chat_layout = QVBoxLayout(self.chat_container)
         self.chat_layout.setSpacing(10)
         self.chat_layout.addStretch()
-        self.chat_container.setLayout(self.chat_layout)
         self.scroll.setWidget(self.chat_container)
         self.center_stack.addWidget(self.scroll)
 
         self.center_stack.setCurrentIndex(0)
         chat_pane_layout.addWidget(self.center_stack, 1)
 
-        # Unified Bottom Composer Box (Project Pill + Input + Tools/Mic/Send)
         composer = QFrame()
         composer.setObjectName("composerBox")
         comp_layout = QVBoxLayout(composer)
@@ -230,7 +405,7 @@ class MainWindow(QWidget):
         pill_row.addWidget(self.project_pill_btn)
 
         self.attach_label = QLabel("")
-        self.attach_label.setStyleSheet("color: #60A5FA; font-size: 8.5pt; padding-left: 6px;")
+        self.attach_label.setStyleSheet("color: #C4B5FD; font-size: 8.5pt; padding-left: 6px;")
         pill_row.addWidget(self.attach_label)
         pill_row.addStretch()
         comp_layout.addLayout(pill_row)
@@ -244,78 +419,212 @@ class MainWindow(QWidget):
 
         self.upload_btn = QPushButton("+")
         self.upload_btn.setObjectName("iconBtn")
-        self.upload_btn.setFixedSize(28, 28)
+        self.upload_btn.setFixedSize(30, 30)
         self.upload_btn.setToolTip("Attach file, document, or image")
+        self.upload_btn.clicked.connect(self.attach_file)
         toolbar.addWidget(self.upload_btn)
 
         self.model_selector_btn = QPushButton(self._active_model_label())
         self.model_selector_btn.setObjectName("modelSelectorBtn")
-        self.model_selector_btn.setToolTip("Select a unified model (no model switching delay) or Auto split-brain routing")
-        self.model_selector_btn.clicked.connect(self._show_model_menu)
+        self.model_selector_btn.setToolTip("Select a unified model or Auto split-brain routing")
+        self.model_selector_btn.clicked.connect(lambda: self._show_model_menu(self.model_selector_btn))
         toolbar.addWidget(self.model_selector_btn)
 
         toolbar.addStretch()
 
         self.mic_btn = MicButton()
+        self.mic_btn.setFixedSize(32, 32)
+        self.mic_btn.clicked.connect(self.on_mic_clicked)
         toolbar.addWidget(self.mic_btn)
 
         self.send_btn = QPushButton("→")
         self.send_btn.setObjectName("sendBtn")
-        self.send_btn.setFixedHeight(28)
+        self.send_btn.setFixedSize(36, 30)
+        self.send_btn.clicked.connect(self.on_send_or_stop)
         toolbar.addWidget(self.send_btn)
 
+        self.input.returnPressed.connect(self.handle_text)
         comp_layout.addLayout(toolbar)
         chat_pane_layout.addWidget(composer)
-
         self.main_stack.addWidget(chat_pane)
 
+        # 2: Agents
+        self.agent_tab = AgentTab(self.controller, self._on_approval_requested, self)
+        self.agent_tab.status_changed.connect(self._set_status)
+        self.agent_tab.history_updated.connect(self.refresh_history_sidebar)
+        self.agent_tab.workspace_changed.connect(self._select_workspace)
+        self.agents_ws = AgentsWorkspace(self.agent_tab, self)
+        self.agents_ws.run_agent_requested.connect(self._run_prompt_in_runs)
+        self.main_stack.addWidget(self.agents_ws)
+
+        # 3: Workflows
+        self.workflows_ws = WorkflowsWorkspace(self)
+        self.workflows_ws.run_workflow_requested.connect(
+            lambda name, steps: self._run_prompt_in_runs(name, f"Execute workflow '{name}' with steps: {steps}")
+        )
+        self.main_stack.addWidget(self.workflows_ws)
+
+        # 4: Knowledge
+        self.knowledge_ws = KnowledgeWorkspace(self.controller.manager.memory_store, self)
+        self.main_stack.addWidget(self.knowledge_ws)
+
+        # 5: Research
+        self.research_ws = ResearchWorkspace(self)
+        self.research_ws.research_submitted.connect(
+            lambda q, mode: self._send_from_home(f"[{mode}] Research the following with clear sources and structure:\n{q}")
+        )
+        self.main_stack.addWidget(self.research_ws)
+
+        # 6: Tools (embeds MediaDownloaderTab, ImageGenTab, VideoGenTab)
         self.download_tab = MediaDownloaderTab(self)
-        self.download_tab.status_changed.connect(self.status.setText)
+        self.download_tab.status_changed.connect(self._set_status)
         self.download_tab.open_accounts_requested.connect(lambda: self.open_settings(initial_tab=3))
-        self.main_stack.addWidget(self.download_tab)
 
         self.image_gen_tab = ImageGenTab(self)
-        self.image_gen_tab.status_changed.connect(self.status.setText)
+        self.image_gen_tab.status_changed.connect(self._set_status)
         self.image_gen_tab.send_to_video_requested.connect(self._send_image_to_video)
-        self.main_stack.addWidget(self.image_gen_tab)
 
         self.video_gen_tab = VideoGenTab(self)
-        self.video_gen_tab.status_changed.connect(self.status.setText)
-        self.main_stack.addWidget(self.video_gen_tab)
+        self.video_gen_tab.status_changed.connect(self._set_status)
 
-        self.main_stack.setCurrentIndex(0)
-        layout.addWidget(self.main_stack, 1)
+        self.tools_ws = ToolsWorkspace(self.download_tab, self.image_gen_tab, self.video_gen_tab, self)
+        self.tools_ws.open_settings_requested.connect(self.open_settings)
+        self.main_stack.addWidget(self.tools_ws)
 
-        root_layout.addWidget(main_pane, 1)
+        # 7: Runs
+        self.runs_ws = RunsWorkspace(self)
+        self.runs_ws.cancel_requested.connect(self.cancel_processing)
+        self.main_stack.addWidget(self.runs_ws)
 
-        # Events
-        self.upload_btn.clicked.connect(self.attach_file)
-        self.send_btn.clicked.connect(self.on_send_or_stop)
-        self.input.returnPressed.connect(self.handle_text)
-        self.mic_btn.clicked.connect(self.on_mic_clicked)
-        QShortcut(QKeySequence("Escape"), self).activated.connect(self.controller.stop_speaking)
+        # 8: Settings
+        self.settings_ws = SettingsWorkspace(self.controller, self)
+        self.settings_ws.open_full_settings_requested.connect(self.open_settings)
+        self.settings_ws.profile_saved.connect(self._refresh_profile_ui)
+        self.main_stack.addWidget(self.settings_ws)
 
-        # Timer & proactive calendar notifications
-        self.timer_finished_signal.connect(self._on_timer_finished)
-        TimerTool.set_completion_callback(lambda msg: self.timer_finished_signal.emit(msg))
+        self._page_keys = [k for k, _, _ in self.NAV_ITEMS]
 
-        self.reminder_worker = ProactiveReminderWorker(interval_seconds=300)
-        self.reminder_worker.reminder_signal.connect(self._on_proactive_reminder)
-        self.reminder_worker.start()
+    # ------------------------
+    # Navigation, Layout & Persistence
+    # ------------------------
+    def navigate_to(self, key: str):
+        if key not in self._page_keys:
+            return
+        idx = self._page_keys.index(key)
+        self.main_stack.setCurrentIndex(idx)
+        btn, _, label = self._nav_buttons[key]
+        btn.setChecked(True)
+        self.breadcrumb_lbl.setText(label)
+        self._settings_store.setValue("last_workspace", key)
+        if key == "knowledge":
+            self.knowledge_ws.refresh()
+        elif key == "home":
+            self.home_ws.update_greeting(self._profile_name())
 
-        self._init_tray()
-        self._update_project_pill()
-        self.refresh_history_sidebar()
+    def _toggle_sidebar(self):
+        vis = not self.sidebar.isVisible()
+        self._sidebar_user_hidden = not vis
+        self.sidebar.setVisible(vis)
+
+    def _toggle_inspector(self):
+        vis = not self.right_inspector.isVisible()
+        self.right_inspector.setVisible(vis)
+        self.inspector_btn.setChecked(vis)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        w = event.size().width()
+        # Responsive sidebar collapse at narrow widths
+        should_compact = w < 720
+        if should_compact != self._sidebar_compact:
+            self._sidebar_compact = should_compact
+            if should_compact:
+                self.sidebar.setFixedWidth(58)
+                self.brand_title.setVisible(False)
+                self.proj_section.setVisible(False)
+                for _k, (btn, icon, _lbl) in self._nav_buttons.items():
+                    btn.setText(icon)
+            else:
+                self.sidebar.setFixedWidth(226)
+                self.brand_title.setVisible(True)
+                self.proj_section.setVisible(True)
+                for _k, (btn, icon, lbl) in self._nav_buttons.items():
+                    btn.setText(f"{icon}  {lbl}")
+
+        self.cmd_btn.setVisible(w >= 540)
+        if w < 640 and self.right_inspector.isVisible():
+            self.right_inspector.setVisible(False)
+            self.inspector_btn.setChecked(False)
+
+        if not self.isMaximized():
+            self._settings_store.setValue("window_size", event.size())
+
+    def _restore_window_state(self):
+        saved_size = self._settings_store.value("window_size")
+        if isinstance(saved_size, QSize) and saved_size.width() >= 360 and saved_size.height() >= 420:
+            self.resize(saved_size)
+        else:
+            self.resize(1060, 720)
+        last_ws = self._settings_store.value("last_workspace", "home")
+        if last_ws not in self._page_keys:
+            last_ws = "home"
+        self.navigate_to(last_ws)
+
+    def open_command_palette(self):
+        actions = [
+            ("nav:home", "Go to Home / Dashboard", "Workspace"),
+            ("nav:chat", "Go to Chat", "Workspace"),
+            ("nav:agents", "Go to AI Agents", "Workspace"),
+            ("nav:workflows", "Go to Workflows", "Workspace"),
+            ("nav:knowledge", "Go to Knowledge Base", "Workspace"),
+            ("nav:research", "Go to Research", "Workspace"),
+            ("nav:tools", "Go to Tools", "Workspace"),
+            ("nav:runs", "Go to Runs & Execution", "Workspace"),
+            ("nav:settings", "Go to Settings", "Workspace"),
+            ("act:new_chat", "New Conversation", "Ctrl+N"),
+            ("act:new_project", "Link Project Folder", "Ctrl+Shift+N"),
+            ("act:downloads", "Open Media Downloader", "Tools"),
+            ("act:image_gen", "Open Image Generation", "Tools"),
+            ("act:video_gen", "Open Video Generation", "Tools"),
+            ("act:inspector", "Toggle Context Inspector", "View"),
+        ]
+        dlg = CommandPalette(actions, self)
+        dlg.action_triggered.connect(self._run_palette_action)
+        dlg.exec()
+
+    def _run_palette_action(self, action_id: str):
+        if action_id.startswith("nav:"):
+            self.navigate_to(action_id.split(":", 1)[1])
+        elif action_id == "act:new_chat":
+            self.start_new_chat()
+        elif action_id == "act:new_project":
+            self.link_project_folder()
+        elif action_id in ("act:downloads", "act:image_gen", "act:video_gen"):
+            self.navigate_to("tools")
+            self.tools_ws.open_tool(action_id.split(":", 1)[1])
+        elif action_id == "act:inspector":
+            self._toggle_inspector()
+
+    def _set_status(self, text: str):
+        self.status.setText(text)
 
     # ------------------------
     # Helpers: Welcome, Model & Tray
     # ------------------------
-    def _welcome_text(self) -> str:
+    def _profile_name(self) -> str:
         profile = self.controller.manager.memory_store.get_profile()
-        who = (profile.get("nickname") or profile.get("name") or "").strip()
+        return (profile.get("nickname") or profile.get("name") or "").strip()
+
+    def _welcome_text(self) -> str:
+        who = self._profile_name()
         if who:
             return f"Welcome back, {who.split()[0]}. Where should we pick up?"
         return "Welcome back. Where should we pick up?"
+
+    def _refresh_profile_ui(self):
+        self.home_ws.update_greeting(self._profile_name())
+        self.welcome_label.setText(self._welcome_text())
+        self._set_status("Profile saved")
 
     def _active_model_label(self) -> str:
         override = self.controller.manager.llm.get_active_model()
@@ -327,7 +636,8 @@ class MainWindow(QWidget):
             return f"✦ {mod} ▾"
         return "✦ Auto (Split-Brain) ▾"
 
-    def _show_model_menu(self):
+    def _show_model_menu(self, anchor_btn=None):
+        anchor = anchor_btn or self.model_selector_btn
         menu = QMenu(self)
         current = self.controller.manager.llm.get_active_model()
         for opt in self.controller.manager.llm.get_available_models():
@@ -339,17 +649,20 @@ class MainWindow(QWidget):
             act.triggered.connect(lambda _, p=prov, m=mod: self._select_model(p, m))
             if prov is None:
                 menu.addSeparator()
-        menu.exec(self.model_selector_btn.mapToGlobal(self.model_selector_btn.rect().topLeft()))
+        menu.exec(anchor.mapToGlobal(anchor.rect().topLeft()))
 
     def _select_model(self, provider: str, model: str):
         self.controller.manager.set_session_model(provider, model)
-        self.model_selector_btn.setText(self._active_model_label())
-        self.status.setText(f"Model: {model or 'Auto (Split-Brain)'}")
+        lbl = self._active_model_label()
+        self.model_selector_btn.setText(lbl)
+        self.chat_model_top_btn.setText(lbl)
+        self.home_ws.model_btn.setText(lbl)
+        self.inspector_model_lbl.setText(f"Model: {model or 'Auto (Split-Brain)'}")
+        self._set_status(f"Model: {model or 'Auto (Split-Brain)'}")
 
     def _init_tray(self):
         self.tray = QSystemTrayIcon(self)
-        icon = self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
-        self.tray.setIcon(icon)
+        self.tray.setIcon(create_luna_icon(64))
         self.tray.setToolTip("Luna Assistant (Alt+Space)")
 
         menu = QMenu(self)
@@ -386,9 +699,12 @@ class MainWindow(QWidget):
             self.activateWindow()
             self.raise_()
             self.input.setFocus()
-            self.status.setText("Idle")
+            self._set_status("Idle")
 
     def closeEvent(self, event):
+        if not self.settings_ws.tray_chk.isChecked():
+            QApplication.instance().quit()
+            return
         event.ignore()
         self.hide()
         if not self._active_voice_conversation:
@@ -406,11 +722,14 @@ class MainWindow(QWidget):
     def _update_project_pill(self):
         ws = self.controller.manager.active_workspace
         if ws:
-            self.project_pill_btn.setText(f"📁 {os.path.basename(ws) or ws} ▾")
+            name = os.path.basename(ws) or ws
+            self.project_pill_btn.setText(f"📁 {name} ▾")
             self.project_pill_btn.setToolTip(ws)
+            self.inspector_proj_lbl.setText(f"Project: {name}\n{ws}")
         else:
             self.project_pill_btn.setText("📁 No Project ▾")
             self.project_pill_btn.setToolTip("Click to select or link a project directory")
+            self.inspector_proj_lbl.setText("Project: General (None)")
 
     def _show_project_menu(self):
         menu = QMenu(self)
@@ -433,7 +752,10 @@ class MainWindow(QWidget):
         self.controller.manager.set_active_workspace(path)
         self._update_project_pill()
         self.refresh_history_sidebar()
-        self.status.setText(f"Project: {os.path.basename(path)}" if path else "Idle")
+        self.knowledge_ws.refresh()
+        if hasattr(self, "agent_tab"):
+            self.agent_tab.set_active_workspace(path)
+        self._set_status(f"Project: {os.path.basename(path)}" if path else "Idle")
 
     def link_project_folder(self):
         folder = QFileDialog.getExistingDirectory(self, "Link Project Folder for Luna")
@@ -454,6 +776,7 @@ class MainWindow(QWidget):
                 self.controller.manager.set_active_workspace("")
                 self._update_project_pill()
             self.refresh_history_sidebar()
+            self.knowledge_ws.refresh()
 
     def refresh_history_sidebar(self):
         self.project_tree.clear()
@@ -462,7 +785,6 @@ class MainWindow(QWidget):
         active_ws = self.controller.manager.active_workspace
         cur_sid = self.controller.manager.current_session_id
 
-        # Map sessions by normalized workspace path
         by_ws = {}
         general_sessions = []
         linked_norm = {os.path.normcase(d["path"]): d for d in linked_dirs}
@@ -515,7 +837,7 @@ class MainWindow(QWidget):
 
         prefix = "📌 " if session.get("pinned") else ""
         title_lbl = QLabel(f"{prefix}{session['title']}")
-        title_lbl.setStyleSheet("background: transparent; color: #D1D5DB; font-size: 9.5pt;")
+        title_lbl.setStyleSheet("background: transparent; color: #F4F3FA; font-size: 9pt;")
         title_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         title_lbl.setMinimumWidth(0)
         title_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -563,7 +885,6 @@ class MainWindow(QWidget):
         menu.addSeparator()
         del_act = menu.addAction("Delete Conversation")
         del_act.triggered.connect(lambda: self._delete_session_by_id(sid))
-
         menu.exec(global_pos)
 
     def _toggle_pin_session(self, sid: str, pinned: bool):
@@ -586,26 +907,29 @@ class MainWindow(QWidget):
         self.refresh_history_sidebar()
 
     def _on_tree_item_clicked(self, item: QTreeWidgetItem, _col: int):
-        self._switch_main_tab(0)
+        self.navigate_to("chat")
         data = item.data(0, Qt.ItemDataRole.UserRole) or {}
         kind = data.get("type")
         if kind == "project":
             ws = data.get("path", "")
             self.controller.manager.set_active_workspace(ws)
             self._update_project_pill()
-            self.status.setText(f"Project: {os.path.basename(ws)}" if ws else "Idle")
+            self._set_status(f"Project: {os.path.basename(ws)}" if ws else "Idle")
         elif kind == "session":
             sid = data.get("id")
             if not sid:
                 return
             msgs = self.controller.load_session(sid)
             self._update_project_pill()
-            self.model_selector_btn.setText(self._active_model_label())
+            lbl = self._active_model_label()
+            self.model_selector_btn.setText(lbl)
+            self.chat_model_top_btn.setText(lbl)
+            self.home_ws.model_btn.setText(lbl)
             self._clear_chat_bubbles()
             for msg in msgs:
                 self.add_message(msg["content"], msg["role"] == "user")
             self.center_stack.setCurrentIndex(1 if msgs else 0)
-            self.status.setText("Idle")
+            self._set_status("Idle")
 
     def _on_tree_context_menu(self, pos):
         item = self.project_tree.itemAt(pos)
@@ -650,43 +974,80 @@ class MainWindow(QWidget):
                 w.setParent(None)
                 w.deleteLater()
 
-    def _switch_main_tab(self, index: int):
-        self.main_stack.setCurrentIndex(index)
-        self.downloads_btn.setChecked(index == 1)
-        self.image_gen_btn.setChecked(index == 2)
-        self.video_gen_btn.setChecked(index == 3)
+    # ------------------------
+    # Cross-Workspace Launchers
+    # ------------------------
+    def _send_from_home(self, text: str):
+        self.navigate_to("chat")
+        self.input.setPlainText(text)
+        self.handle_text()
 
-    def open_downloads_tab(self):
-        self._switch_main_tab(1)
-        self.status.setText("Media Downloader")
-        self.download_tab.url_input.setFocus()
+    def _prefill_chat(self, text: str):
+        self.navigate_to("chat")
+        self.input.setPlainText(text)
+        self.input.setFocus()
 
-    def open_image_gen_tab(self):
-        self._switch_main_tab(2)
-        self.status.setText("Image Generation")
-        self.image_gen_tab.refresh_models()
-        self.image_gen_tab.prompt_input.setFocus()
+    def _handle_quick_action(self, action: str):
+        if action == "attach_and_summarize":
+            self.navigate_to("chat")
+            self.attach_file()
+        elif action == "open_research":
+            self.navigate_to("research")
+        elif action == "open_workflows":
+            self.navigate_to("workflows")
+        else:
+            self._send_from_home(action)
 
-    def open_video_gen_tab(self):
-        self._switch_main_tab(3)
-        self.status.setText("Video Generation")
-        self.video_gen_tab.refresh_models()
-        self.video_gen_tab.prompt_input.setFocus()
+    def _run_prompt_in_runs(self, title: str, goal: str):
+        if self._is_processing:
+            QMessageBox.information(self, "Run in Progress", "Please wait or cancel the current active run.")
+            return
+        self.navigate_to("runs")
+        self.runs_ws.start_run(title)
+        self._cancelled = False
+        self._set_processing(True)
+        self._set_status(f"Running: {title}")
+
+        self.worker = Worker(self.controller, goal)
+        self.worker.step_updated.connect(self._on_run_step)
+        self.worker.approval_requested.connect(
+            lambda t, a, tier, desc, w=self.worker: self._on_approval_requested(w, t, a, tier, desc)
+        )
+        self.worker.finished.connect(self._on_run_finished)
+        self.worker.start()
+
+    def _on_run_step(self, msg: str):
+        if self._cancelled:
+            return
+        self.runs_ws.set_stage(2)
+        self.runs_ws.append_log(msg)
+        self._set_status(msg)
+
+    def _on_run_finished(self, response):
+        self._set_processing(False)
+        text = "\n".join(response) if isinstance(response, list) else str(response)
+        self.runs_ws.finish_run(text, success=not self._cancelled)
+        self.refresh_history_sidebar()
+        self._set_status("Idle" if not self._cancelled else "Stopped")
 
     def _send_image_to_video(self, image_path: str):
         self.video_gen_tab.set_start_image(image_path)
-        self.open_video_gen_tab()
+        self.navigate_to("tools")
+        self.tools_ws.open_tool("video_gen")
 
     def start_new_chat(self):
-        self._switch_main_tab(0)
+        self.navigate_to("chat")
         self.controller.new_chat()
         self._clear_chat_bubbles()
         self.welcome_label.setText(self._welcome_text())
         self.center_stack.setCurrentIndex(0)
         self._update_project_pill()
-        self.model_selector_btn.setText(self._active_model_label())
+        lbl = self._active_model_label()
+        self.model_selector_btn.setText(lbl)
+        self.chat_model_top_btn.setText(lbl)
+        self.home_ws.model_btn.setText(lbl)
         self.refresh_history_sidebar()
-        self.status.setText("New Conversation")
+        self._set_status("New Conversation")
 
     # ------------------------
     # Settings & Notifications
@@ -710,10 +1071,13 @@ class MainWindow(QWidget):
                 vals["device"],
                 vals["conversation_model"],
             )
-            self.welcome_label.setText(self._welcome_text())
-            self.model_selector_btn.setText(self._active_model_label())
+            self._refresh_profile_ui()
+            lbl = self._active_model_label()
+            self.model_selector_btn.setText(lbl)
+            self.chat_model_top_btn.setText(lbl)
+            self.home_ws.model_btn.setText(lbl)
             self.download_tab.sync_settings_from_store()
-            self.status.setText("Settings saved")
+            self._set_status("Settings saved")
 
     def _on_timer_finished(self, msg: str):
         self.add_message(msg, False)
@@ -723,7 +1087,7 @@ class MainWindow(QWidget):
         self.add_message(msg, False)
         self.tray.showMessage("Luna Reminder", msg, QSystemTrayIcon.MessageIcon.Information, 5000)
         if self._in_tray_mode():
-            self.pill.show_pill(msg, "#10B981")
+            self.pill.show_pill(msg, "#4ADE80")
 
     # ------------------------
     # Wake Word & Mic Triggers
@@ -749,13 +1113,14 @@ class MainWindow(QWidget):
             return
         self._active_voice_conversation = True
         self._silence_streak = 0
-        self.pill.show_pill("Awake — Listening...", "#3B82F6")
+        self.pill.show_pill("Awake — Listening...", "#A78BFA")
         self._play_wake_chime()
         self.handle_voice()
 
     def on_mic_clicked(self):
         if self._active_voice_conversation:
             return
+        self.navigate_to("chat")
         self._active_voice_conversation = True
         self._silence_streak = 0
         self.handle_voice()
@@ -785,7 +1150,10 @@ class MainWindow(QWidget):
         )
         if path:
             self._attached_file = path
-            self.attach_label.setText(f"Attached: {os.path.basename(path)}")
+            name = os.path.basename(path)
+            self.attach_label.setText(f"Attached: {name}")
+            self.home_ws.attach_chip.setText(f"Attached: {name}")
+            self.inspector_attach_lbl.setText(f"Attachment: {name}")
 
     # ------------------------
     # TEXT INPUT & STOP (THREADING)
@@ -793,10 +1161,12 @@ class MainWindow(QWidget):
     def _set_processing(self, active: bool):
         self._is_processing = active
         if active:
-            self.send_btn.setText("■ Stop")
-            self.send_btn.setStyleSheet("background-color: #DC2626; color: #FFFFFF; border-radius: 8px; padding: 5px 12px;")
+            self.send_btn.setText("■")
+            self.send_btn.setToolTip("Stop")
+            self.send_btn.setStyleSheet("background-color: #FB7185; color: #080A12; border-radius: 8px;")
         else:
             self.send_btn.setText("→")
+            self.send_btn.setToolTip("Send")
             self.send_btn.setStyleSheet("")
 
     def on_send_or_stop(self):
@@ -818,26 +1188,27 @@ class MainWindow(QWidget):
         self.mic_btn.setEnabled(True)
         self._set_processing(False)
         self.pill.hide()
-        self.status.setText("Stopped")
+        self._set_status("Stopped")
 
     def _on_step_updated(self, msg: str):
         if self._cancelled:
             return
+        self.runs_ws.append_log(msg)
         if hasattr(self, "typing_bubble") and self.typing_bubble is not None:
             self.typing_bubble.label.setText(msg)
             self.chat_container.adjustSize()
             self.scroll_to_bottom()
-            self.status.setText("Working...")
+            self._set_status("Working...")
         else:
-            self.status.setText(msg)
+            self._set_status(msg)
         if self._in_tray_mode() and self._active_voice_conversation:
-            self.pill.show_pill(msg, "#3B82F6")
+            self.pill.show_pill(msg, "#A78BFA")
 
     def _on_approval_requested(self, worker_obj, tool_name: str, args: dict, tier: int, description: str):
         if self._cancelled:
             worker_obj.provide_approval(False)
             return
-        self.status.setText(f"Approval required: {tool_name}")
+        self._set_status(f"Approval required: {tool_name}")
         box = QMessageBox(self)
         box.setWindowTitle("Luna Action Approval")
         box.setIcon(QMessageBox.Icon.Warning if tier >= 3 else QMessageBox.Icon.Question)
@@ -864,10 +1235,13 @@ class MainWindow(QWidget):
         self.input.clear()
         self._attached_file = None
         self.attach_label.setText("")
+        self.home_ws.attach_chip.setText("")
+        self.inspector_attach_lbl.setText("Attachments: None")
 
         self._cancelled = False
         self._set_processing(True)
-        self.status.setText("Thinking...")
+        self._set_status("Thinking...")
+        self.runs_ws.start_run(display_text[:60])
         self.show_typing()
 
         self.worker = Worker(self.controller, text or "Analyze this file.", attachment_path=attachment)
@@ -886,10 +1260,10 @@ class MainWindow(QWidget):
         self._cancelled = False
         self._set_processing(True)
         self.mic_btn.setEnabled(False)
-        self.status.setText("Listening...")
+        self._set_status("Listening...")
         self._stream_bubble = None
         if self._active_voice_conversation and self._in_tray_mode():
-            self.pill.show_pill("Listening...", "#3B82F6")
+            self.pill.show_pill("Listening...", "#A78BFA")
 
         attachment = self._attached_file
         self._attached_file = None
@@ -903,7 +1277,7 @@ class MainWindow(QWidget):
             lambda t, a, tier, desc, w=self.voice_worker: self._on_approval_requested(w, t, a, tier, desc)
         )
         self.voice_worker.speaking_started.connect(
-            lambda: self.pill.show_pill("Speaking...", "#10B981")
+            lambda: self.pill.show_pill("Speaking...", "#4ADE80")
             if self._active_voice_conversation and self._in_tray_mode()
             else None
         )
@@ -914,7 +1288,7 @@ class MainWindow(QWidget):
         if self._cancelled:
             return
         self.add_message(text, True)
-        self.status.setText("Thinking & Speaking...")
+        self._set_status("Thinking & Speaking...")
         self._stream_bubble = ChatBubble("", False)
         self.chat_layout.insertWidget(self.chat_layout.count() - 1, self._stream_bubble)
         self.chat_container.adjustSize()
@@ -938,13 +1312,13 @@ class MainWindow(QWidget):
                 self._silence_streak += 1
                 if self._silence_streak < 2:
                     if self._in_tray_mode():
-                        self.pill.show_pill("Listening...", "#3B82F6")
+                        self.pill.show_pill("Listening...", "#A78BFA")
                     self.handle_voice()
                     return
                 self._end_voice_conversation()
             else:
                 self._set_processing(False)
-                self.status.setText("Idle")
+                self._set_status("Idle")
             return
 
         self._silence_streak = 0
@@ -953,7 +1327,7 @@ class MainWindow(QWidget):
                 self._stream_bubble.label.setText(str(response))
             self._stream_bubble = None
             self._set_processing(False)
-            self.status.setText("Idle")
+            self._set_status("Idle")
             self.refresh_history_sidebar()
         else:
             self.add_message(text, True)
@@ -966,7 +1340,7 @@ class MainWindow(QWidget):
 
         if self._active_voice_conversation:
             if self._in_tray_mode():
-                self.pill.show_pill("Listening...", "#3B82F6")
+                self.pill.show_pill("Listening...", "#A78BFA")
             self.handle_voice()
 
     def _end_voice_conversation(self):
@@ -976,7 +1350,7 @@ class MainWindow(QWidget):
         self.pill.hide()
         if self._in_tray_mode():
             self.wake_worker.resume()
-        self.status.setText("Idle")
+        self._set_status("Idle")
 
     # ------------------------
     # RESPONSE & MESSAGE HANDLERS
@@ -990,11 +1364,13 @@ class MainWindow(QWidget):
         if isinstance(response, list):
             for r in response:
                 self.typewriter_effect(r)
+            self.runs_ws.finish_run("\n".join(str(x) for x in response), success=True)
         else:
             self.typewriter_effect(response)
+            self.runs_ws.finish_run(str(response), success=True)
 
         self.refresh_history_sidebar()
-        self.status.setText("Idle")
+        self._set_status("Idle")
 
     def typewriter_effect(self, text):
         self.center_stack.setCurrentIndex(1)
