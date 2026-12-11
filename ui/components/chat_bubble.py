@@ -19,9 +19,9 @@ class ChatBubble(QWidget):
         self.label = QLabel(text)
         self.label.setWordWrap(True)
         self.label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
-        self.label.setMinimumWidth(40)
-        self.label.setMaximumWidth(620)
+        self.label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        self.label.setMinimumWidth(0)
+        self.label.setMaximumWidth(720)
 
         if text == "__typing__":
             avatar = LunaLogoWidget(size=24, glow=True)

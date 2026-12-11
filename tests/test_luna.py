@@ -35,36 +35,42 @@ class TestLunaCore(unittest.TestCase):
 
     def test_llm_routing_roles(self):
         client = LLMClient()
-        self.assertEqual(client._get_route(role="conversation")[0], "ollama")
-        self.assertEqual(client._get_route(role="tool")[:2], ("gemini", "gemini-2.5-flash"))
-        self.assertEqual(client._get_route(role="factual")[:2], ("gemini", "gemini-2.5-flash"))
+        self.assertEqual(client._get_route(role="conversation")[0], "magnitude")
+        self.assertEqual(client._get_route(role="tool")[:2], ("gemini", "gemini-3.8-flash"))
+        self.assertEqual(client._get_route(role="factual")[:2], ("gemini", "gemini-3.8-flash"))
 
         # Pin unified model across all roles
-        client.set_active_model("gemini", "gemini-2.5-flash")
-        self.assertEqual(client._get_route(role="conversation")[:2], ("gemini", "gemini-2.5-flash"))
-        self.assertEqual(client._get_route(role="tool")[:2], ("gemini", "gemini-2.5-flash"))
-        self.assertEqual(client._get_route(role="factual")[:2], ("gemini", "gemini-2.5-flash"))
+        client.set_active_model("gemini", "gemini-3.8-flash")
+        self.assertEqual(client._get_route(role="conversation")[:2], ("gemini", "gemini-3.8-flash"))
+        self.assertEqual(client._get_route(role="tool")[:2], ("gemini", "gemini-3.8-flash"))
+        self.assertEqual(client._get_route(role="factual")[:2], ("gemini", "gemini-3.8-flash"))
 
         # Clear override restores split-brain
         client.set_active_model(None, None)
-        self.assertEqual(client._get_route(role="conversation")[0], "ollama")
+        self.assertEqual(client._get_route(role="conversation")[0], "magnitude")
 
     def test_per_session_model_selection(self):
         cm = ConversationManager()
         cm.memory_store = MemoryStore(":memory:")
         s1 = cm.new_chat()
-        cm.set_session_model("gemini", "gemini-2.5-flash")
-        self.assertEqual(cm.llm.get_active_model(), ("gemini", "gemini-2.5-flash"))
+        cm.set_session_model("gemini", "gemini-3.8-flash")
+        self.assertEqual(cm.llm.get_active_model(), ("gemini", "gemini-3.8-flash"))
 
         s2 = cm.new_chat()
         self.assertIsNone(cm.llm.get_active_model())
-        cm.set_session_model("ollama", "qwen2.5:7b-instruct")
-        self.assertEqual(cm.llm.get_active_model(), ("ollama", "qwen2.5:7b-instruct"))
+        cm.set_session_model("magnitude", "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf")
+        self.assertEqual(
+            cm.llm.get_active_model(),
+            ("magnitude", "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf"),
+        )
 
         cm.load_session(s1)
-        self.assertEqual(cm.llm.get_active_model(), ("gemini", "gemini-2.5-flash"))
+        self.assertEqual(cm.llm.get_active_model(), ("gemini", "gemini-3.8-flash"))
         cm.load_session(s2)
-        self.assertEqual(cm.llm.get_active_model(), ("ollama", "qwen2.5:7b-instruct"))
+        self.assertEqual(
+            cm.llm.get_active_model(),
+            ("magnitude", "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf"),
+        )
 
     def test_memory_store(self):
         store = MemoryStore(":memory:")

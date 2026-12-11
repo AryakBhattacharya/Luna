@@ -339,3 +339,354 @@ class VideoGenWorker(QThread):
             cancel_check=self.is_cancelled,
         )
         self.finished.emit(result)
+
+
+class SceneBatchGenWorker(QThread):
+    """Sequentially generates one or more project scenes via ComfyUI."""
+
+    scene_started = pyqtSignal(str)
+    scene_status = pyqtSignal(str, str)
+    scene_progress = pyqtSignal(str, int, int)
+    scene_finished = pyqtSignal(str, object)
+    batch_finished = pyqtSignal(int, int)
+
+    def __init__(self, project_id: str, scene_ids: list[str], upscale_720p: bool = False):
+        super().__init__()
+        self.project_id = project_id
+        self.scene_ids = list(scene_ids)
+        self.upscale_720p = upscale_720p
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def is_cancelled(self) -> bool:
+        return self._cancelled
+
+    def run(self):
+        import shutil
+        from services.prompt_builder import PromptBuilder
+        from services.video_generator import generate_video
+        from services.video_studio_store import VideoStudioStore
+
+        store = VideoStudioStore()
+        project = store.get_project(self.project_id)
+        if not project:
+            self.batch_finished.emit(0, len(self.scene_ids))
+            return
+
+        ok_count = 0
+        fail_count = 0
+
+        for idx, sid in enumerate(self.scene_ids):
+            if self._cancelled:
+                break
+
+            scene = store.get_scene(sid)
+            if not scene or scene.locked:
+                continue
+
+            store.update_scene(sid, status="processing")
+            self.scene_started.emit(sid)
+            self.scene_status.emit(sid, f"Starting Scene {scene.scene_number}...")
+
+            sdir = store.scene_dir(project, scene.scene_number)
+            full_prompt = PromptBuilder.build_scene_prompt(project, scene)
+            neg = PromptBuilder.build_negative_prompt(project, scene)
+            ref_img = PromptBuilder.resolve_reference_image(project, scene)
+            is_last = idx == len(self.scene_ids) - 1
+
+            result = generate_video(
+                prompt=full_prompt,
+                model_name=scene.model_name or project.default_model,
+                pipeline_type=scene.pipeline_type or project.default_pipeline,
+                negative_prompt=neg,
+                start_image_path=ref_img,
+                width=scene.width,
+                height=scene.height,
+                length=scene.frame_count,
+                fps=scene.fps,
+                steps=scene.steps,
+                cfg=scene.cfg,
+                seed=scene.seed,
+                output_dir=str(sdir),
+                unload_ollama=(idx == 0),
+                free_comfy_after=is_last,
+                on_status=lambda msg, _sid=sid: self.scene_status.emit(_sid, msg),
+                on_progress=lambda step, total, _sid=sid: self.scene_progress.emit(_sid, step, total),
+                cancel_check=self.is_cancelled,
+            )
+
+            if result.success and result.file_path:
+                target_mp4 = sdir / "generated.mp4"
+                try:
+                    if str(result.file_path) != str(target_mp4):
+                        shutil.copy2(result.file_path, target_mp4)
+                except Exception:
+                    target_mp4 = result.file_path
+                store.update_scene(
+                    sid,
+                    generated_video_path=str(target_mp4),
+                    status="completed",
+                )
+                ok_count += 1
+            else:
+                new_status = "cancelled" if self._cancelled else "failed"
+                store.update_scene(sid, status=new_status)
+                fail_count += 1
+
+            self.scene_finished.emit(sid, result)
+
+        self.batch_finished.emit(ok_count, fail_count)
+
+
+class VoiceoverWorker(QThread):
+    """Synthesizes voiceover WAVs for one or more scenes or a voice preview."""
+
+    status_updated = pyqtSignal(str)
+    scene_finished = pyqtSignal(str, object)
+    finished = pyqtSignal(int, int)
+
+    def __init__(
+        self,
+        tasks: list[dict],
+        engine: str = "kokoro",
+        voice_id: str = "af_heart",
+        sample_path: str = "",
+        language: str = "en",
+        speed: float = 1.0,
+        pronunciation_overrides: str = "",
+        export_mp3: bool = False,
+    ):
+        super().__init__()
+        self.tasks = tasks
+        self.engine = engine
+        self.voice_id = voice_id
+        self.sample_path = sample_path
+        self.language = language
+        self.speed = speed
+        self.pronunciation_overrides = pronunciation_overrides
+        self.export_mp3 = export_mp3
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def run(self):
+        from services.video_studio_store import VideoStudioStore
+        from services.voiceover_service import VoiceoverService
+
+        svc = VoiceoverService()
+        store = VideoStudioStore()
+        ok_count = 0
+        fail_count = 0
+
+        for task in self.tasks:
+            if self._cancelled:
+                break
+            sid = task.get("scene_id", "")
+            text = task.get("text", "")
+            out_wav = task["out_wav"]
+            scene_dur = float(task.get("scene_duration", 0.0))
+
+            res = svc.synthesize(
+                text=text,
+                out_wav=out_wav,
+                engine=self.engine,
+                voice_id=self.voice_id,
+                sample_path=self.sample_path,
+                language=self.language,
+                speed=self.speed,
+                pronunciation_overrides=self.pronunciation_overrides,
+                export_mp3=self.export_mp3,
+                on_status=self.status_updated.emit,
+            )
+            res.scene_duration = scene_dur
+            res.exceeds_scene = res.success and scene_dur > 0 and res.duration > scene_dur
+
+            if res.success:
+                ok_count += 1
+                if sid:
+                    store.update_scene(
+                        sid,
+                        voiceover_text=text,
+                        narration_audio_path=res.file_path,
+                        narration_duration=res.duration,
+                        narration_engine=self.engine,
+                        narration_voice_id=self.voice_id or self.sample_path,
+                        narration_speed=self.speed,
+                    )
+            else:
+                fail_count += 1
+
+            self.scene_finished.emit(sid, res)
+
+        svc.unload_all()
+        self.finished.emit(ok_count, fail_count)
+
+
+class RenderWorker(QThread):
+    """Runs FFmpeg multi-scene assembly & export in the background."""
+
+    status_updated = pyqtSignal(str)
+    progress_updated = pyqtSignal(int, int)
+    finished = pyqtSignal(object)
+
+    def __init__(self, project_id: str, config):
+        super().__init__()
+        self.project_id = project_id
+        self.config = config
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def is_cancelled(self) -> bool:
+        return self._cancelled
+
+    def run(self):
+        from services.video_assembler import RenderResult, assemble_project
+        from services.video_studio_store import VideoStudioStore
+
+        store = VideoStudioStore()
+        project = store.get_project(self.project_id)
+        if not project:
+            self.finished.emit(RenderResult(success=False, error="Project not found."))
+            return
+
+        scenes = store.list_scenes(self.project_id)
+        try:
+            res = assemble_project(
+                project,
+                scenes,
+                self.config,
+                on_status=self.status_updated.emit,
+                on_progress=self.progress_updated.emit,
+                cancel_check=self.is_cancelled,
+            )
+            if res.success and not self.config.audio_only and self.config.include_audio:
+                store.update_project(self.project_id, final_video_path=res.output_path)
+            self.finished.emit(res)
+        except Exception as exc:
+            self.finished.emit(RenderResult(success=False, error=str(exc)))
+
+
+class ScriptToVideoWorker(QThread):
+    """Runs the full Script -> Scenes -> Clips -> Narration -> FFmpeg Render pipeline."""
+
+    status_updated = pyqtSignal(str)
+    progress_updated = pyqtSignal(int)
+    finished = pyqtSignal(object)
+
+    def __init__(self, config):
+        super().__init__()
+        self.config = config
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def is_cancelled(self) -> bool:
+        return self._cancelled
+
+    def run(self):
+        from services.script_to_video import ScriptToVideoResult, run_script_to_video
+        from services.video_studio_store import VideoStudioStore
+
+        store = VideoStudioStore()
+        try:
+            res = run_script_to_video(
+                store,
+                self.config,
+                on_status=self.status_updated.emit,
+                on_progress=self.progress_updated.emit,
+                cancel_check=self.is_cancelled,
+            )
+            self.finished.emit(res)
+        except Exception as exc:
+            self.finished.emit(ScriptToVideoResult(success=False, error=str(exc)))
+
+
+class MusicGenWorker(QThread):
+    """Generates background music locally via MusicGen in the background."""
+
+    status_updated = pyqtSignal(str)
+    finished = pyqtSignal(object)
+
+    def __init__(
+        self,
+        prompt: str,
+        out_wav: str,
+        genre: str = "Cinematic",
+        mood: str = "Mysterious",
+        instrumentation: str = "",
+        tempo: str = "Moderate",
+        duration_sec: float = 15.0,
+        intensity: str = "Medium",
+    ):
+        super().__init__()
+        self.prompt = prompt
+        self.out_wav = out_wav
+        self.genre = genre
+        self.mood = mood
+        self.instrumentation = instrumentation
+        self.tempo = tempo
+        self.duration_sec = duration_sec
+        self.intensity = intensity
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def is_cancelled(self) -> bool:
+        return self._cancelled
+
+    def run(self):
+        from services.music_generator import MusicGenResult, MusicGeneratorService
+
+        svc = MusicGeneratorService()
+        try:
+            res = svc.generate_music(
+                prompt=self.prompt,
+                out_wav=self.out_wav,
+                genre=self.genre,
+                mood=self.mood,
+                instrumentation=self.instrumentation,
+                tempo=self.tempo,
+                duration_sec=self.duration_sec,
+                intensity=self.intensity,
+                on_status=self.status_updated.emit,
+                cancel_check=self.is_cancelled,
+            )
+            self.finished.emit(res)
+        except Exception as exc:
+            self.finished.emit(MusicGenResult(success=False, error=str(exc)))
+
+
+class MediaJobWorker(QThread):
+    """Executes a persistent conversational media job independently of chat."""
+
+    job_updated = pyqtSignal(object)
+    job_finished = pyqtSignal(object)
+
+    def __init__(self, job_id: str):
+        super().__init__()
+        self.job_id = job_id
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def is_cancelled(self) -> bool:
+        return self._cancelled
+
+    def run(self):
+        from services.media_controller import MediaController
+
+        ctrl = MediaController()
+        final_job = ctrl.execute_job(
+            self.job_id,
+            on_job_update=self.job_updated.emit,
+            cancel_check=self.is_cancelled,
+        )
+        self.job_finished.emit(final_job)

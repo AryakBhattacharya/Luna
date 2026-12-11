@@ -119,19 +119,13 @@ class ComfyClient:
         return sorted(found)
 
     def unload_ollama_vram(self):
-        """Ask Ollama to unload active models so ComfyUI has full 8 GB VRAM."""
+        """Ask Magnitude to unload active models so ComfyUI has full 8 GB VRAM."""
+        import subprocess
+        from services.magnitude_lifecycle import find_magnitude_exe
         try:
-            ps_resp = httpx.get("http://localhost:11434/api/ps", timeout=1.5)
-            if ps_resp.status_code != 200:
-                return
-            for model in ps_resp.json().get("models", []):
-                name = model.get("name")
-                if name:
-                    httpx.post(
-                        "http://localhost:11434/api/generate",
-                        json={"model": name, "keep_alive": 0},
-                        timeout=3.0,
-                    )
+            mag = find_magnitude_exe()
+            if mag:
+                subprocess.run([mag, "models", "stop"], timeout=5, capture_output=True)
         except Exception:
             pass
 

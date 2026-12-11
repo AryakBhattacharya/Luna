@@ -1,6 +1,6 @@
 import os
 import subprocess
-from PyQt6.QtCore import QSettings, Qt, QUrl, pyqtSignal
+from PyQt6.QtCore import QSettings, QSize, Qt, QUrl, pyqtSignal
 from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PyQt6.QtMultimediaWidgets import QVideoWidget
 from PyQt6.QtWidgets import (
@@ -15,8 +15,10 @@ from PyQt6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -27,11 +29,16 @@ from services.video_generator import (
     VideoGenResult,
     default_video_output_dir,
 )
+from services.video_studio_store import VideoStudioStore
+from ui.components.audio_studio_tab import AudioStudioTab
+from ui.components.render_tab import RenderTab
+from ui.components.video_studio_tabs import SceneManagerTab, VideoProjectsTab
+from ui.components.voiceover_tab import VoiceoverTab
 from ui.worker import VideoGenWorker
 
 
-class VideoGenTab(QWidget):
-    """Dedicated local video generation tab backed by ComfyUI (Wan 2.1/2.2 & LTX-Video)."""
+class _QuickVideoGenPane(QWidget):
+    """Single-clip local video generation pane backed by ComfyUI (Wan 2.1/2.2 & LTX-Video)."""
 
     status_changed = pyqtSignal(str)
 
@@ -78,7 +85,8 @@ class VideoGenTab(QWidget):
         self.prompt_input = QPlainTextEdit()
         self.prompt_input.setObjectName("chatInput")
         self.prompt_input.setPlaceholderText("Describe the video motion, scene, and camera movement...")
-        self.prompt_input.setFixedHeight(70)
+        self.prompt_input.setMinimumHeight(145)
+        self.prompt_input.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         v_layout.addWidget(self.prompt_input)
 
         self.neg_input = QLineEdit()
@@ -401,3 +409,103 @@ class VideoGenTab(QWidget):
         else:
             self.status_label.setText(result.error or "Video generation failed")
             self.status_changed.emit("Video Generation Failed")
+
+
+class VideoGenTab(QWidget):
+    """Luna Video Studio container: Generate, Projects, and Scenes."""
+
+    status_changed = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.store = VideoStudioStore()
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        self.tabs = QTabWidget()
+        self.tabs.setStyleSheet(
+            "QTabWidget::pane { border: none; }"
+            "QTabBar::tab { background: #111421; color: #9CA3AF; padding: 8px 18px; border-bottom: 2px solid transparent; font-weight: 600; }"
+            "QTabBar::tab:selected { color: #F9FAFB; border-bottom: 2px solid #A78BFA; background: #171B2B; }"
+            "QTabBar::tab:hover { color: #E5E7EB; }"
+        )
+
+        self.generate_pane = _QuickVideoGenPane(self)
+        self.projects_tab = VideoProjectsTab(self.store, self)
+        self.scenes_tab = SceneManagerTab(self.store, self)
+        self.voiceover_tab = VoiceoverTab(self.store, self)
+        self.audio_studio_tab = AudioStudioTab(self.store, self)
+        self.render_tab = RenderTab(self.store, self)
+
+        def _wrap_scroll(w: QWidget) -> QScrollArea:
+            sa = QScrollArea()
+            sa.setWidgetResizable(True)
+            sa.setFrameShape(QFrame.Shape.NoFrame)
+            sa.setWidget(w)
+            return sa
+
+        self.tabs.addTab(_wrap_scroll(self.generate_pane), "Generate")
+        self.tabs.addTab(_wrap_scroll(self.projects_tab), "Projects")
+        self.tabs.addTab(_wrap_scroll(self.scenes_tab), "Scenes")
+        self.tabs.addTab(_wrap_scroll(self.voiceover_tab), "Voiceover")
+        self.tabs.addTab(_wrap_scroll(self.audio_studio_tab), "Audio Studio")
+        self.tabs.addTab(_wrap_scroll(self.render_tab), "Render")
+
+        self.generate_pane.status_changed.connect(self.status_changed.emit)
+        self.projects_tab.status_changed.connect(self.status_changed.emit)
+        self.scenes_tab.status_changed.connect(self.status_changed.emit)
+        self.voiceover_tab.status_changed.connect(self.status_changed.emit)
+        self.audio_studio_tab.status_changed.connect(self.status_changed.emit)
+        self.render_tab.status_changed.connect(self.status_changed.emit)
+
+        self.projects_tab.project_opened.connect(self._open_project_in_scenes)
+        self.scenes_tab.projects_changed.connect(self._sync_project_views)
+        self.scenes_tab.one_click_completed.connect(self._on_one_click_completed)
+        self.voiceover_tab.scenes_updated.connect(self._sync_scene_views)
+        self.audio_studio_tab.projects_changed.connect(self._sync_project_views)
+
+        root.addWidget(self.tabs)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(320, 320)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.scenes_tab.update_responsive_layout(self.width())
+
+    @property
+    def prompt_input(self):
+        return self.generate_pane.prompt_input
+
+    def set_start_image(self, path: str):
+        self.generate_pane.set_start_image(path)
+        self.tabs.setCurrentIndex(0)
+
+    def refresh_models(self):
+        self.generate_pane.refresh_models()
+
+    def _open_project_in_scenes(self, project_id: str):
+        self.scenes_tab.refresh_project_list(select_project_id=project_id)
+        self.voiceover_tab.refresh_projects(select_project_id=project_id)
+        self.audio_studio_tab.refresh_projects(select_project_id=project_id)
+        self.render_tab.refresh_projects(select_project_id=project_id)
+        self.tabs.setCurrentIndex(2)
+
+    def _sync_project_views(self):
+        self.projects_tab.refresh_projects()
+        self.voiceover_tab.refresh_projects()
+        self.audio_studio_tab.refresh_projects()
+        self.render_tab.refresh_projects()
+
+    def _sync_scene_views(self):
+        self.scenes_tab.refresh_project_list()
+        self.projects_tab.refresh_projects()
+        self.audio_studio_tab.refresh_projects()
+        self.render_tab.refresh_projects()
+
+    def _on_one_click_completed(self, project_id: str, _output_path: str):
+        self._sync_project_views()
+        self.render_tab.refresh_projects(select_project_id=project_id)
+        self.tabs.setCurrentIndex(5)

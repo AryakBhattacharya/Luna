@@ -1,9 +1,9 @@
 {
   "providers": {
-    "ollama": {
-      "base_url": "http://localhost:11434/v1",
-      "api_key_env": "OLLAMA_API_KEY",
-      "default_api_key": "ollama"
+    "magnitude": {
+      "base_url": "http://127.0.0.1:10100/inference/v1",
+      "api_key_env": "MAGNITUDE_API_KEY",
+      "default_api_key": "magnitude"
     },
     "openrouter": {
       "base_url": "https://openrouter.ai/api/v1",
@@ -20,40 +20,40 @@
   },
   "routing": {
     "conversation": {
-      "provider": "ollama",
-      "model": "huihui_ai/qwen2.5-abliterate:7b",
-      "fallback_provider": "ollama",
-      "fallback_model": "dolphin-llama3:8b"
+      "provider": "magnitude",
+      "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf",
+      "fallback_provider": "gemini",
+      "fallback_model": "gemini-3.8-flash"
     },
     "factual": {
       "provider": "gemini",
-      "model": "gemini-2.5-flash",
-      "fallback_provider": "ollama",
-      "fallback_model": "qwen2.5:7b-instruct"
+      "model": "gemini-3.8-flash",
+      "fallback_provider": "magnitude",
+      "fallback_model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf"
     },
     "tool": {
       "provider": "gemini",
-      "model": "gemini-2.5-flash",
-      "fallback_provider": "ollama",
-      "fallback_model": "qwen2.5:7b-instruct"
+      "model": "gemini-3.8-flash",
+      "fallback_provider": "magnitude",
+      "fallback_model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf"
     }
   },
-  "default_model": "huihui_ai/qwen2.5-abliterate:7b",
-  "fallback_model": "dolphin-llama3:8b",
+  "default_model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf",
+  "fallback_model": "gemini-3.8-flash",
   "models": {
-    "huihui_ai/qwen2.5-abliterate:7b": {
+    "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf": {
       "temperature": 0.75,
       "max_tokens": 700,
       "top_p": 0.95
     },
-    "dolphin-llama3:8b": {
-      "temperature": 0.75,
-      "max_tokens": 700,
-      "top_p": 0.95
-    },
-    "qwen2.5:7b-instruct": {
+    "gemini-4-hydrogen": {
       "temperature": 0.1,
-      "max_tokens": 600,
+      "max_tokens": 800,
+      "top_p": 1.0
+    },
+    "gemini-3.8-flash": {
+      "temperature": 0.1,
+      "max_tokens": 800,
       "top_p": 1.0
     },
     "gemini-2.5-flash": {

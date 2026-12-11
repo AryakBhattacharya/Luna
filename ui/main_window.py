@@ -9,12 +9,16 @@ from PyQt6.QtCore import QTimer, pyqtSignal, Qt, QSize, QSettings
 from PyQt6.QtGui import QAction, QKeySequence, QShortcut
 
 from engine.tools.timer_tool import TimerTool
+from services.media_controller import MediaController, classify_media_intent
+from services.media_job_store import ACTIVE_JOB_STATES
 from ui.controller import UIController
 from ui.components.agent_tab import AgentTab
 from ui.components.chat_bubble import ChatBubble
+from ui.components.chat_media_card import ChatMediaCard
 from ui.components.command_palette import CommandPalette
 from ui.components.download_tab import MediaDownloaderTab
 from ui.components.floating_pill import FloatingPill
+from ui.components.generation_center import GenerationCenterDialog
 from ui.components.image_gen_tab import ImageGenTab
 from ui.components.luna_logo import LunaLogoWidget, create_luna_icon
 from ui.components.mic_button import MicButton
@@ -24,7 +28,7 @@ from ui.components.workspaces import (
     HomeWorkspace, AgentsWorkspace, WorkflowsWorkspace, KnowledgeWorkspace,
     ToolsWorkspace, ResearchWorkspace, RunsWorkspace, SettingsWorkspace
 )
-from ui.worker import Worker, VoiceWorker, WakeWordWorker, ProactiveReminderWorker
+from ui.worker import Worker, VoiceWorker, WakeWordWorker, ProactiveReminderWorker, MediaJobWorker
 
 
 class ResponsiveStack(QStackedWidget):
@@ -98,6 +102,14 @@ class MainWindow(QWidget):
         self._cancelled = False
         self._sidebar_compact = False
         self._sidebar_user_hidden = False
+
+        self.media_controller = MediaController()
+        self.media_controller.job_store.recover_interrupted_jobs()
+        self._active_media_project_id = ""
+        self._last_generated_image_path = ""
+        self._media_workers: dict[str, MediaJobWorker] = {}
+        self._media_cards: dict[str, ChatMediaCard] = {}
+        self._gen_center: GenerationCenterDialog | None = None
 
         self.pill = FloatingPill()
         self.pill.clicked.connect(self.toggle_visibility)
@@ -241,6 +253,12 @@ class MainWindow(QWidget):
         self.status = QLabel("Idle")
         self.status.setObjectName("statusChip")
         tb_l.addWidget(self.status)
+
+        self.jobs_btn = QPushButton("⚡ Jobs")
+        self.jobs_btn.setObjectName("cmdTriggerBtn")
+        self.jobs_btn.setToolTip("Open Generation Center (active, completed, and failed media jobs)")
+        self.jobs_btn.clicked.connect(self.open_generation_center)
+        tb_l.addWidget(self.jobs_btn)
 
         self.inspector_btn = QPushButton("◫")
         self.inspector_btn.setObjectName("iconBtn")
@@ -1238,6 +1256,19 @@ class MainWindow(QWidget):
         self.home_ws.attach_chip.setText("")
         self.inspector_attach_lbl.setText("Attachments: None")
 
+        if text and attachment is None:
+            intent_res = classify_media_intent(
+                text,
+                active_project_id=self._active_media_project_id,
+                last_image_path=self._last_generated_image_path,
+            )
+            if intent_res.intent == "clarify":
+                self.add_message(intent_res.clarification, False)
+                return
+            if intent_res.intent in ("image_gen", "image_edit", "video_gen", "video_refine"):
+                self._start_conversational_media_job(intent_res)
+                return
+
         self._cancelled = False
         self._set_processing(True)
         self._set_status("Thinking...")
@@ -1407,3 +1438,119 @@ class MainWindow(QWidget):
     def _do_scroll(self):
         scrollbar = self.scroll.verticalScrollBar()
         scrollbar.setValue(scrollbar.maximum())
+
+    # ------------------------
+    # Conversational Media Generation & Job Center
+    # ------------------------
+    def _start_conversational_media_job(self, intent_res):
+        sid = self.controller.manager.current_session_id or ""
+        job = self.media_controller.create_chat_job(
+            intent_res,
+            session_id=sid,
+            active_project_id=self._active_media_project_id,
+        )
+        ack_map = {
+            "image_gen": "I'm generating that image in the background now. You can keep chatting while it renders.",
+            "image_edit": "I'm creating that image variation in the background now.",
+            "video_gen": "I'm organizing the scenes, narration, and video clips in the background. You can keep chatting while it produces.",
+            "video_refine": "Got it — I'm updating the active video project in the background without starting over.",
+        }
+        self.add_message(ack_map.get(intent_res.intent, "Starting media generation in the background."), False)
+        self._insert_media_card(job)
+        self._launch_media_worker(job.job_id)
+
+    def _insert_media_card(self, job):
+        self.center_stack.setCurrentIndex(1)
+        card = ChatMediaCard(job)
+        card.cancel_requested.connect(self._cancel_media_job)
+        card.retry_requested.connect(self._retry_media_job)
+        card.regenerate_requested.connect(self._regenerate_media_job)
+        card.view_project_requested.connect(self._open_project_in_studio)
+        self._media_cards[job.job_id] = card
+        self.chat_layout.insertWidget(self.chat_layout.count() - 1, card)
+        self.chat_container.adjustSize()
+        QTimer.singleShot(10, self.scroll_to_bottom)
+
+    def _launch_media_worker(self, job_id: str):
+        worker = MediaJobWorker(job_id)
+        worker.job_updated.connect(self._on_media_job_updated)
+        worker.job_finished.connect(self._on_media_job_finished)
+        self._media_workers[job_id] = worker
+        self._refresh_jobs_badge()
+        worker.start()
+
+    def _on_media_job_updated(self, job):
+        card = self._media_cards.get(job.job_id)
+        if card:
+            card.update_job(job)
+        if job.project_id:
+            self._active_media_project_id = job.project_id
+        self._refresh_jobs_badge()
+        if self._gen_center and self._gen_center.isVisible():
+            self._gen_center.refresh()
+
+    def _on_media_job_finished(self, job):
+        self._on_media_job_updated(job)
+        self._media_workers.pop(job.job_id, None)
+        self._refresh_jobs_badge()
+        if job.stage == "COMPLETED":
+            if job.project_id:
+                self._active_media_project_id = job.project_id
+                if hasattr(self, "video_gen_tab"):
+                    self.video_gen_tab._sync_project_views()
+            if job.output_files and job.job_type in ("image_gen", "image_edit"):
+                self._last_generated_image_path = job.output_files[0]
+            self._set_status("Media Ready")
+        elif job.stage == "FAILED":
+            self._set_status("Media Job Failed")
+
+    def _cancel_media_job(self, job_id: str):
+        w = self._media_workers.get(job_id)
+        if w and w.isRunning():
+            w.cancel()
+
+    def _retry_media_job(self, job_id: str):
+        self.media_controller.job_store.update_job(job_id, stage="QUEUED", error="", cancelled=False)
+        job = self.media_controller.job_store.get_job(job_id)
+        if job:
+            self._on_media_job_updated(job)
+            self._launch_media_worker(job_id)
+
+    def _regenerate_media_job(self, job_id: str):
+        old = self.media_controller.job_store.get_job(job_id)
+        if not old:
+            return
+        new_job = self.media_controller.job_store.create_job(
+            job_type=old.job_type,
+            user_request=old.user_request,
+            title=old.title,
+            session_id=old.session_id,
+            plan=old.plan,
+        )
+        self._insert_media_card(new_job)
+        self._launch_media_worker(new_job.job_id)
+
+    def _open_project_in_studio(self, project_id: str):
+        if not project_id:
+            return
+        self.navigate_to("tools")
+        if hasattr(self, "tools_tabs") and hasattr(self, "video_gen_tab"):
+            self.tools_tabs.setCurrentWidget(self.video_gen_tab)
+            self.video_gen_tab._open_project_in_scenes(project_id)
+
+    def _refresh_jobs_badge(self):
+        active = sum(
+            1 for j in self.media_controller.job_store.list_jobs(limit=30)
+            if j.stage in ACTIVE_JOB_STATES
+        )
+        self.jobs_btn.setText(f"⚡ Jobs ({active})" if active else "⚡ Jobs")
+
+    def open_generation_center(self):
+        if self._gen_center is None:
+            self._gen_center = GenerationCenterDialog(self.media_controller.job_store, self)
+            self._gen_center.cancel_job_requested.connect(self._cancel_media_job)
+            self._gen_center.retry_job_requested.connect(self._retry_media_job)
+            self._gen_center.view_project_requested.connect(self._open_project_in_studio)
+        self._gen_center.refresh()
+        self._gen_center.show()
+        self._gen_center.raise_()

@@ -78,7 +78,8 @@ class ImageGenTab(QWidget):
         self.prompt_input = QPlainTextEdit()
         self.prompt_input.setObjectName("chatInput")
         self.prompt_input.setPlaceholderText("Describe the image you want to generate...")
-        self.prompt_input.setFixedHeight(72)
+        self.prompt_input.setMinimumHeight(145)
+        self.prompt_input.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         p_layout.addWidget(self.prompt_input)
 
         self.neg_input = QLineEdit()

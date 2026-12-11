@@ -11,7 +11,7 @@ from utils.event_logger import EventLogger
 class LLMClient:
     """
     OpenAI-compatible LLM client supporting local-first uncensored backends
-    (Ollama / LM Studio / llama.cpp) and split routing between conversation
+    (Magnitude / LM Studio / llama.cpp) and split routing between conversation
     and tool-calling models.
     """
 
@@ -22,8 +22,11 @@ class LLMClient:
 
         self.providers = self.model_config.get("providers", {})
         self.routing = self.model_config.get("routing", {})
-        self.default_model = self.model_config.get("default_model", "huihui_ai/qwen2.5-abliterate:7b")
-        self.fallback_model = self.model_config.get("fallback_model", "dolphin-llama3:8b")
+        self.default_model = self.model_config.get(
+            "default_model",
+            "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf",
+        )
+        self.fallback_model = self.model_config.get("fallback_model", "gemini-3.8-flash")
         self._override_route = None
 
     def set_active_model(self, provider: str = None, model: str = None):
@@ -40,10 +43,13 @@ class LLMClient:
         """Return selectable (provider, model) options from model_config.json."""
         options = [
             {"label": "Auto (Split-Brain)", "provider": None, "model": None},
-            {"label": "Gemini 2.5 Flash (Unified)", "provider": "gemini", "model": "gemini-2.5-flash"},
-            {"label": "Qwen 2.5 Abliterate 7B (Ollama)", "provider": "ollama", "model": "huihui_ai/qwen2.5-abliterate:7b"},
-            {"label": "Qwen 2.5 Instruct 7B (Ollama)", "provider": "ollama", "model": "qwen2.5:7b-instruct"},
-            {"label": "Dolphin Llama3 8B (Ollama)", "provider": "ollama", "model": "dolphin-llama3:8b"},
+            {"label": "Gemini 3.8 Flash (Unified)", "provider": "gemini", "model": "gemini-3.8-flash"},
+            {"label": "Gemini 4 Hydrogen (Unified)", "provider": "gemini", "model": "gemini-4-hydrogen"},
+            {
+                "label": "Huihui Qwen 3.5 35B-A3B Abliterated (Magnitude)",
+                "provider": "magnitude",
+                "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf",
+            },
             {"label": "GPT-4o Mini (OpenAI)", "provider": "openai", "model": "gpt-4o-mini"},
             {"label": "GPT-4o (OpenAI)", "provider": "openai", "model": "gpt-4o"},
         ]
@@ -82,13 +88,13 @@ class LLMClient:
             return (
                 prov,
                 mod,
-                route.get("fallback_provider", "ollama"),
+                route.get("fallback_provider", "magnitude"),
                 route.get("fallback_model", self.fallback_model),
             )
         return (
-            route.get("provider", "ollama"),
+            route.get("provider", "magnitude"),
             route.get("model", self.default_model),
-            route.get("fallback_provider", "ollama"),
+            route.get("fallback_provider", "magnitude"),
             route.get("fallback_model", self.fallback_model),
         )
 
@@ -181,7 +187,7 @@ class LLMClient:
                 })
                 return (
                     "I couldn't reach the local or fallback LLM backend. "
-                    "Make sure Ollama is running (e.g. `ollama serve`) or configure an API key."
+                    "Make sure Magnitude is running (e.g. `magnitude serve`) or configure an API key."
                 )
 
     def analyze_image(self, image_path: str, prompt: str) -> str:

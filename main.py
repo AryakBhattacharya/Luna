@@ -34,6 +34,7 @@ except Exception as _torch_err:
 from PyQt6.QtCore import QAbstractNativeEventFilter
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import QApplication
+from services.magnitude_lifecycle import ensure_magnitude_running, stop_magnitude_service
 from ui.main_window import MainWindow
 
 
@@ -59,6 +60,7 @@ class HotkeyFilter(QAbstractNativeEventFilter):
 
 
 def main():
+    ensure_magnitude_running()
     app = QApplication(sys.argv)
     app.setFont(QFont("Segoe UI", 10))
     app.setQuitOnLastWindowClosed(False)
@@ -78,6 +80,7 @@ def main():
         sys.exit(app.exec())
     finally:
         ctypes.windll.user32.UnregisterHotKey(None, HotkeyFilter.HOTKEY_ID)
+        stop_magnitude_service()
 
 
 if __name__ == "__main__":

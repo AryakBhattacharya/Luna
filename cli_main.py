@@ -1,4 +1,5 @@
 from engine.conversation_manager import ConversationManager
+from services.magnitude_lifecycle import ensure_magnitude_running, stop_magnitude_service
 from utils.state_manager import StateManager
 import json
 import ctypes
@@ -38,6 +39,14 @@ def print_state_snapshot():
 
 
 def main():
+    ensure_magnitude_running()
+    try:
+        _run_cli_loop()
+    finally:
+        stop_magnitude_service()
+
+
+def _run_cli_loop():
     print("Luna CLI Initialized.")
     print("Type 'exit' to quit.")
     print("Type 'state' to view personality state.\n")
