@@ -57,16 +57,24 @@ class SettingsDialog(QDialog):
         form = QFormLayout(voice_tab)
 
         self.voice_combo = QComboBox()
-        voices_dir = resource_path("audio/voices")
-        if voices_dir.exists():
-            for wav in sorted(voices_dir.glob("*.wav")):
-                self.voice_combo.addItem(f"Clone: {wav.stem} ({wav.name})", f"clone:{wav.as_posix()}")
+        from audio.voice_profiles import VoiceProfileManager
+        self._voice_mgr = VoiceProfileManager()
+        for prof in self._voice_mgr.list_profiles():
+            self.voice_combo.addItem(prof.name, f"profile:{prof.id}")
 
-        target_data = f"clone:{Path(voice_sample).as_posix()}" if voice_sample else ""
-        idx = self.voice_combo.findData(target_data)
+        idx = self.voice_combo.findData(current_voice)
+        if idx < 0 and voice_sample:
+            target_data = f"clone:{Path(voice_sample).as_posix()}"
+            idx = self.voice_combo.findData(target_data)
         if idx >= 0:
             self.voice_combo.setCurrentIndex(idx)
-        form.addRow(QLabel("TTS Voice:"), self.voice_combo)
+
+        voice_row = QHBoxLayout()
+        voice_row.addWidget(self.voice_combo, 1)
+        self.audition_btn = QPushButton("Audition")
+        self.audition_btn.clicked.connect(self._audition_selected_voice)
+        voice_row.addWidget(self.audition_btn)
+        form.addRow(QLabel("TTS Voice Profile:"), voice_row)
 
         self.mic_combo = QComboBox()
         self.mic_combo.addItem("System Default", None)
@@ -386,6 +394,14 @@ class SettingsDialog(QDialog):
         }
         save_media_credentials(creds)
         self.accept()
+
+    def _audition_selected_voice(self):
+        data = self.voice_combo.currentData() or ""
+        if data.startswith("profile:"):
+            pid = data.split("profile:", 1)[1]
+            from audio.tts import TextToSpeech
+            tts = TextToSpeech(profile_manager=self._voice_mgr)
+            tts.audition_profile(pid)
 
     def get_values(self) -> dict:
         return {

@@ -15,6 +15,10 @@ class UIController:
         self.manager = ConversationManager()
         self._stt = None
         self._tts = None
+        self._active_tts_session = None
+        self._interrupted_speech = ""
+        self.barge_in_enabled = True
+        self.continuous_listening_enabled = False
 
     def _ensure_voice(self):
         if self._stt is None:
@@ -37,23 +41,38 @@ class UIController:
         self.manager.delete_session(session_id)
 
     def stop_speaking(self):
+        if self._active_tts_session is not None:
+            try:
+                _, tail = self._active_tts_session.get_interruption_context()
+                if tail:
+                    self._interrupted_speech = tail
+                self._active_tts_session.interrupt()
+            except Exception:
+                pass
         if self._tts is not None:
             self._tts.stop()
 
     def get_voice_settings(self):
-        voice = self._tts.voice if self._tts is not None else "en-US-JennyNeural"
-        use_cloning = self._tts.use_voice_cloning if self._tts is not None else True
-        voice_sample = (
-            self._tts.voice_sample
-            if self._tts is not None
-            else str(resource_path("audio/voices/Starling.wav"))
-        )
+        if self._tts is not None:
+            prof = self._tts.get_active_profile()
+            voice = f"profile:{prof.id}"
+            use_cloning = (prof.engine == "xtts_v2")
+            voice_sample = prof.sample_path or ""
+        else:
+            from audio.voice_profiles import VoiceProfileManager
+            prof = VoiceProfileManager().get_default_profile()
+            voice = f"profile:{prof.id}"
+            use_cloning = (prof.engine == "xtts_v2")
+            voice_sample = prof.sample_path or ""
         device = self._stt.device if self._stt is not None else None
         return voice, device, use_cloning, voice_sample
 
     def apply_settings(self, voice_choice: str, device, conversation_model: str):
         self._ensure_voice()
-        if voice_choice and voice_choice.startswith("clone:"):
+        if voice_choice and voice_choice.startswith("profile:"):
+            pid = voice_choice.split("profile:", 1)[1]
+            self._tts.set_active_profile(pid)
+        elif voice_choice and voice_choice.startswith("clone:"):
             sample_path = voice_choice.split("clone:", 1)[1]
             self._tts.use_voice_cloning = True
             self._tts.voice_sample = sample_path
@@ -136,15 +155,26 @@ class UIController:
     def process_voice(
         self,
         on_user_text=None,
+        on_partial=None,
         on_chunk=None,
         on_speaking=None,
+        on_barge_in=None,
+        on_state=None,
         attachment_path: str = None,
         on_step=None,
         approval_callback=None,
         cancel_check=None,
     ):
+        import threading
+
         self._ensure_voice()
-        text = self._stt.listen(duration=12.0)
+        if on_state:
+            on_state("Listening")
+        text = self._stt.listen(
+            duration=12.0,
+            on_partial=on_partial,
+            cancel_check=cancel_check,
+        )
         if not text:
             return None, None
 
@@ -160,21 +190,56 @@ class UIController:
             self._tts.speak(direct_resp, wait=True)
             return text, direct_resp
 
+        if on_state:
+            on_state("Thinking")
+
         tts_session = self._tts.create_session()
+        self._active_tts_session = tts_session
+        barge_stop = threading.Event()
+        barge_hit = threading.Event()
         sentence_buf = []
         spoke_any = False
+        pushed_structured_segments = False
 
-        def _flush_sentence(sentence: str):
+        def _ensure_barge_monitor():
+            if self.barge_in_enabled and not spoke_any:
+                def _triggered():
+                    barge_hit.set()
+                    self.stop_speaking()
+                    if on_barge_in:
+                        on_barge_in()
+                self._stt.watch_barge_in(barge_stop, _triggered)
+
+        def _flush_sentence(sentence_or_seg):
             nonlocal spoke_any
-            s = sentence.strip()
-            if not s:
+            if barge_hit.is_set() or (cancel_check and cancel_check()):
                 return
+            if isinstance(sentence_or_seg, str):
+                s = sentence_or_seg.strip()
+                if not s:
+                    return
+                payload = s
+            else:
+                if not getattr(sentence_or_seg, "text", "").strip():
+                    return
+                payload = sentence_or_seg
+            _ensure_barge_monitor()
             if not spoke_any and on_speaking is not None:
                 on_speaking()
             spoke_any = True
-            tts_session.push(s)
+            tts_session.push(payload)
+
+        def _on_surface_ack(seg):
+            _flush_sentence(seg)
+
+        def _on_segment(seg):
+            nonlocal pushed_structured_segments
+            pushed_structured_segments = True
+            _flush_sentence(seg)
 
         def _on_chunk(delta: str):
+            if barge_hit.is_set():
+                return
             if on_chunk is not None:
                 on_chunk(delta)
             sentence_buf.append(delta)
@@ -182,19 +247,39 @@ class UIController:
             parts = re.split(r"(?<=[.!?])\s+", joined)
             if len(parts) > 1:
                 for complete in parts[:-1]:
-                    _flush_sentence(complete)
+                    # Strip any [register:emotion] tags for raw fallback buffer
+                    clean = re.sub(r"\[[a-zA-Z_]+(?::[a-zA-Z_]+)?\]\s*", "", complete).strip()
+                    if clean and not pushed_structured_segments:
+                        _flush_sentence(clean)
                 sentence_buf.clear()
                 sentence_buf.append(parts[-1])
+
+        def _combined_cancel():
+            return barge_hit.is_set() or (cancel_check() if cancel_check else False)
+
+        interrupted_ctx = self._interrupted_speech
+        self._interrupted_speech = ""
 
         response = self.manager.handle_user_input_stream(
             enriched,
             on_chunk=_on_chunk,
             on_step=on_step,
             approval_callback=approval_callback,
-            cancel_check=cancel_check,
+            cancel_check=_combined_cancel,
+            interrupted_speech=interrupted_ctx,
+            on_surface_ack=_on_surface_ack,
+            on_segment=_on_segment,
         )
-        if sentence_buf:
-            _flush_sentence("".join(sentence_buf))
+        if sentence_buf and not pushed_structured_segments and not _combined_cancel():
+            tail_clean = re.sub(r"\[[a-zA-Z_]+(?::[a-zA-Z_]+)?\]\s*", "", "".join(sentence_buf)).strip()
+            if tail_clean:
+                _flush_sentence(tail_clean)
 
         tts_session.finish()
+        barge_stop.set()
+        if tts_session.was_interrupted():
+            _, tail = tts_session.get_interruption_context()
+            if tail:
+                self._interrupted_speech = tail
+        self._active_tts_session = None
         return text, response

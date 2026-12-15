@@ -177,6 +177,21 @@ class MemoryStore:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS memory_evidence (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT DEFAULT '',
+                    user_quote TEXT NOT NULL,
+                    quote_norm TEXT NOT NULL UNIQUE,
+                    topic TEXT DEFAULT '',
+                    observation TEXT DEFAULT '',
+                    confidence REAL DEFAULT 0.8,
+                    source TEXT DEFAULT 'reflection',
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
 
     def create_session(self, title: str = "New Chat", workspace_path: str = "") -> str:
         sid = uuid.uuid4().hex[:12]
@@ -448,3 +463,260 @@ class MemoryStore:
             return ""
         lines = [f"- {d['label']}: {d['path']}" for d in dirs]
         return "Linked Directories:\n" + "\n".join(lines)
+
+    # =========================================
+    # Evidence Memory & Hybrid Retrieval
+    # =========================================
+
+    @staticmethod
+    def _tokenize(text: str) -> list:
+        return [w for w in re.findall(r"[a-z0-9']+", (text or "").lower()) if len(w) >= 3]
+
+    # Lightweight CPU semantic concept bridge for paraphrase matching without GPU VRAM
+    _CONCEPT_MAP = {
+        "companion": "assistant_ai",
+        "assistant": "assistant_ai",
+        "chatbot": "assistant_ai",
+        "bot": "assistant_ai",
+        "project": "project_work",
+        "app": "project_work",
+        "application": "project_work",
+        "system": "project_work",
+        "developing": "building",
+        "building": "building",
+        "creating": "building",
+        "working": "building",
+        "voice": "speech_audio",
+        "speech": "speech_audio",
+        "audio": "speech_audio",
+        "tts": "speech_audio",
+        "stt": "speech_audio",
+        "microphone": "speech_audio",
+        "database": "data_storage",
+        "sqlite": "data_storage",
+        "storage": "data_storage",
+        "memory": "recall_memory",
+        "remember": "recall_memory",
+        "recall": "recall_memory",
+        "gpu": "hardware_compute",
+        "vram": "hardware_compute",
+        "graphics": "hardware_compute",
+        "latency": "performance",
+        "speed": "performance",
+        "fast": "performance",
+        "slow": "performance",
+    }
+
+    @classmethod
+    def _expand_concepts(cls, text: str) -> str:
+        tokens = cls._tokenize(text)
+        expanded = list(tokens)
+        for tok in tokens:
+            if tok in cls._CONCEPT_MAP:
+                expanded.append(cls._CONCEPT_MAP[tok])
+        return " ".join(expanded)
+
+    @classmethod
+    def _semantic_similarity(cls, query: str, docs: list) -> list:
+        """
+        CPU-only semantic similarity using scikit-learn TF-IDF (word + char_wb n-grams)
+        over concept-expanded text. Zero GPU VRAM, <5ms latency.
+        """
+        if not docs:
+            return []
+        try:
+            from sklearn.feature_extraction.text import TfidfVectorizer
+            from sklearn.metrics.pairwise import cosine_similarity
+
+            q_exp = cls._expand_concepts(query)
+            d_exp = [cls._expand_concepts(d) for d in docs]
+            vec = TfidfVectorizer(ngram_range=(1, 2), sublinear_tf=True)
+            mat = vec.fit_transform([q_exp] + d_exp)
+            sims = cosine_similarity(mat[0:1], mat[1:]).flatten()
+            return [float(x) for x in sims]
+        except Exception:
+            q_set = set(cls._expand_concepts(query).split())
+            out = []
+            for d in docs:
+                d_set = set(cls._expand_concepts(d).split())
+                denom = max(1.0, (len(q_set) * len(d_set)) ** 0.5)
+                out.append(len(q_set & d_set) / denom)
+            return out
+
+    @staticmethod
+    def _perceived_time(iso_ts: str) -> str:
+        try:
+            dt = datetime.fromisoformat(str(iso_ts).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            delta = datetime.now(timezone.utc) - dt
+            secs = max(0.0, delta.total_seconds())
+            if secs < 3600:
+                return "earlier this hour"
+            if secs < 86400:
+                return "earlier today"
+            days = int(secs // 86400)
+            if days == 1:
+                return "yesterday"
+            if days < 7:
+                return f"{days} days ago"
+            weeks = days // 7
+            if weeks == 1:
+                return "last week"
+            if weeks < 5:
+                return f"{weeks} weeks ago"
+            return "a while ago"
+        except Exception:
+            return "previously"
+
+    def add_memory_evidence(
+        self,
+        session_id: str,
+        user_quote: str,
+        topic: str = "",
+        observation: str = "",
+        confidence: float = 0.8,
+        source: str = "reflection",
+    ) -> bool:
+        """
+        Store a verbatim user quote as durable evidence with duplicate detection.
+        Returns True if inserted/updated, False if skipped.
+        """
+        quote = " ".join((user_quote or "").strip().split())
+        if len(quote) < 6:
+            return False
+        norm = re.sub(r"[^a-z0-9 ]+", "", quote.lower()).strip()
+        if not norm:
+            return False
+        conf = max(0.0, min(1.0, float(confidence)))
+        now = self._now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO memory_evidence (session_id, user_quote, quote_norm, topic, observation, confidence, source, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(quote_norm) DO UPDATE SET
+                    confidence = MAX(memory_evidence.confidence, excluded.confidence),
+                    topic = CASE WHEN excluded.topic != '' THEN excluded.topic ELSE memory_evidence.topic END,
+                    observation = CASE WHEN excluded.observation != '' THEN excluded.observation ELSE memory_evidence.observation END
+                """,
+                (session_id or "", quote[:500], norm[:240], (topic or "")[:120], (observation or "")[:300], conf, source, now),
+            )
+        return True
+
+    def list_memory_evidence(self, limit: int = 50) -> list:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, session_id, user_quote, topic, observation, confidence, source, created_at "
+                "FROM memory_evidence ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [
+            {
+                "id": r[0],
+                "session_id": r[1],
+                "user_quote": r[2],
+                "topic": r[3],
+                "observation": r[4],
+                "confidence": r[5],
+                "source": r[6],
+                "created_at": r[7],
+            }
+            for r in rows
+        ]
+
+    def retrieve_relevant_memories(
+        self,
+        query: str,
+        session_id: str = None,
+        limit: int = 5,
+    ) -> str:
+        """
+        Hybrid retrieval:
+        User Message -> Fast Lexical/BM25 -> CPU Semantic Similarity -> Hybrid Ranking
+        (lexical + semantic + recency + confidence).
+        """
+        q_tokens = set(self._tokenize(query))
+        if not q_tokens:
+            return ""
+
+        raw_items = []
+        with self._connect() as conn:
+            ev_rows = conn.execute(
+                "SELECT user_quote, topic, observation, confidence, created_at FROM memory_evidence ORDER BY id DESC LIMIT 200"
+            ).fetchall()
+            for quote, topic, obs, conf, ts in ev_rows:
+                raw_items.append({
+                    "doc": f"{quote} {topic} {obs}",
+                    "ts": ts,
+                    "conf": float(conf or 0.8),
+                    "is_evidence": True,
+                    "line": f"[{self._perceived_time(ts)}] User said: \"{quote}\"" + (f" (topic: {topic})" if topic else ""),
+                })
+
+            msg_rows = conn.execute(
+                "SELECT id, session_id, content, created_at FROM messages WHERE role = 'user' ORDER BY id DESC LIMIT 250"
+            ).fetchall()
+            skipped_current = 0
+            for _mid, m_sid, content, ts in msg_rows:
+                if session_id and m_sid == session_id and skipped_current < 8:
+                    skipped_current += 1
+                    continue
+                snippet = " ".join((content or "").split())[:220]
+                raw_items.append({
+                    "doc": content or "",
+                    "ts": ts,
+                    "conf": 0.7,
+                    "is_evidence": False,
+                    "line": f"[{self._perceived_time(ts)}] Earlier mention: \"{snippet}\"",
+                })
+
+        if not raw_items:
+            return ""
+
+        docs = [it["doc"] for it in raw_items]
+        sem_scores = self._semantic_similarity(query, docs)
+
+        candidates = []
+        now_dt = datetime.now(timezone.utc)
+        for idx, it in enumerate(raw_items):
+            doc_tokens = set(self._tokenize(it["doc"]))
+            overlap = len(q_tokens & doc_tokens)
+            bm25_like = (overlap / max(1.0, len(q_tokens) ** 0.5)) * (0.85 if it["is_evidence"] else 0.65)
+            sem = sem_scores[idx] if idx < len(sem_scores) else 0.0
+
+            # Recency decay bonus (0.0 .. 0.15)
+            recency_bonus = 0.05
+            try:
+                dt = datetime.fromisoformat(str(it["ts"]).replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                age_days = max(0.0, (now_dt - dt).total_seconds() / 86400.0)
+                recency_bonus = 0.15 / (1.0 + age_days * 0.2)
+            except Exception:
+                pass
+
+            hybrid_score = (0.45 * bm25_like) + (0.45 * sem) + (0.10 * it["conf"]) + recency_bonus
+            if overlap > 0 or sem >= 0.14:
+                candidates.append((hybrid_score, it["line"]))
+
+        if not candidates:
+            return ""
+
+        candidates.sort(key=lambda x: x[0], reverse=True)
+        seen_texts = set()
+        selected = []
+        for score, line in candidates:
+            if score < 0.22:
+                continue
+            key = line.lower()[:80]
+            if key in seen_texts:
+                continue
+            seen_texts.add(key)
+            selected.append(f"- {line}")
+            if len(selected) >= limit:
+                break
+
+        if not selected:
+            return ""
+        return "Relevant Conversational Memories:\n" + "\n".join(selected)

@@ -341,6 +341,10 @@ class MainWindow(QWidget):
         self.reminder_worker.reminder_signal.connect(self._on_proactive_reminder)
         self.reminder_worker.start()
 
+        self._companion_timer = QTimer(self)
+        self._companion_timer.timeout.connect(self._check_companion_proactivity)
+        self._companion_timer.start(60_000)
+
         self._init_tray()
         self._update_project_pill()
         self.refresh_history_sidebar()
@@ -1347,18 +1351,49 @@ class MainWindow(QWidget):
 
         self.voice_worker = VoiceWorker(self.controller, attachment_path=attachment)
         self.voice_worker.user_text_ready.connect(self._on_voice_user_text)
+        self.voice_worker.partial_received.connect(self._on_voice_partial)
+        self.voice_worker.barge_in_detected.connect(self._on_voice_barge_in)
+        self.voice_worker.state_changed.connect(self._set_status)
         self.voice_worker.chunk_received.connect(self._on_voice_chunk)
         self.voice_worker.step_updated.connect(self._on_step_updated)
         self.voice_worker.approval_requested.connect(
             lambda t, a, tier, desc, w=self.voice_worker: self._on_approval_requested(w, t, a, tier, desc)
         )
-        self.voice_worker.speaking_started.connect(
-            lambda: self.pill.show_pill("Speaking...", "#4ADE80")
-            if self._active_voice_conversation and self._in_tray_mode()
-            else None
-        )
+        self.voice_worker.speaking_started.connect(self._on_voice_speaking_started)
         self.voice_worker.finished.connect(self.on_voice_response)
         self.voice_worker.start()
+
+    def _on_voice_partial(self, partial: str):
+        if self._cancelled:
+            return
+        snippet = (partial or "").strip()
+        if snippet:
+            self._set_status(f"Transcribing: {snippet[:48]}")
+
+    def _on_voice_barge_in(self):
+        self._set_status("Interrupted")
+        if self._active_voice_conversation and self._in_tray_mode():
+            self.pill.show_pill("Interrupted — Listening...", "#F59E0B")
+
+    def _on_voice_speaking_started(self):
+        self._set_status("Speaking")
+        if self._active_voice_conversation and self._in_tray_mode():
+            self.pill.show_pill("Speaking...", "#4ADE80")
+
+    def _check_companion_proactivity(self):
+        if self._is_processing or self._active_voice_conversation or self.input.text().strip():
+            return
+        import threading
+
+        def _bg():
+            msg = self.controller.manager.proactivity_manager.generate_proactive_message(
+                self.controller.manager,
+                is_busy=self._is_processing,
+            )
+            if msg:
+                self.timer_finished_signal.emit(msg)
+
+        threading.Thread(target=_bg, daemon=True).start()
 
     def _on_voice_user_text(self, text: str):
         if self._cancelled:

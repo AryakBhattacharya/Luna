@@ -1,22 +1,85 @@
 from collections import deque
 import re
+import threading
+import time
+from typing import Callable, Optional
+
 import numpy as np
 import sounddevice as sd
 from faster_whisper import WhisperModel
 
+_UNFINISHED_TAIL_RE = re.compile(
+    r"(?:\b(and|but|so|because|or|if|when|wait|uh|um|like|that|to)\s*$|\.\.\.$|—$)",
+    re.IGNORECASE,
+)
+
 
 class SpeechToText:
     """
-    Fast CPU microphone STT using faster-whisper (int8) with energy-based VAD,
-    pre-speech ring buffer, and hallucination filtering.
+    Real-time microphone STT using faster-whisper + Silero VAD (ONNX) with
+    pre-speech ring buffer, streaming partial transcription, unfinished-sentence
+    grace windows, and barge-in speech detection.
     """
 
-    def __init__(self, model_size: str = "base", device=None):
+    def __init__(
+        self,
+        model_size: str = "base",
+        device=None,
+        vad_threshold: float = 0.45,
+        energy_threshold: float = 0.012,
+        speaking_speed_grace: float = 0.55,
+    ):
         import torch
+
         hw_device = "cuda" if torch.cuda.is_available() else "cpu"
         compute_type = "float16" if hw_device == "cuda" else "int8"
         self.model = WhisperModel(model_size, device=hw_device, compute_type=compute_type)
         self.device = device
+        self.vad_threshold = float(vad_threshold)
+        self.energy_threshold = float(energy_threshold)
+        self.unfinished_grace_sec = float(speaking_speed_grace)
+        self._vad_model = None
+        self._vad_lock = threading.Lock()
+        self._carry_text = ""
+
+    def _get_vad(self):
+        if self._vad_model is not None:
+            return self._vad_model
+        with self._vad_lock:
+            if self._vad_model is None:
+                try:
+                    from faster_whisper.vad import get_vad_model
+                    self._vad_model = get_vad_model()
+                except Exception as e:
+                    print(f"Silero VAD unavailable ({e}), falling back to RMS VAD.")
+                    self._vad_model = False
+        return self._vad_model if self._vad_model is not False else None
+
+    def _is_speech_frame(self, frame_512: np.ndarray, vad_state=None) -> tuple[bool, object]:
+        """
+        Evaluate a 512-sample (32ms @ 16kHz) float32 mono frame using Silero VAD
+        when available, gated by a minimal energy floor to reject dead-mic hum.
+        """
+        rms = float(np.sqrt(np.mean(frame_512 ** 2)))
+        if rms < self.energy_threshold * 0.4:
+            return False, vad_state
+
+        vad = self._get_vad()
+        if vad is not None:
+            try:
+                # SileroVADModel.__call__ accepts (audio_1d, ...) or (batch, state)
+                # Depending on faster-whisper version, use model.model or direct call
+                inp = frame_512.astype(np.float32)
+                if hasattr(vad, "audio_probability"):
+                    prob = float(vad.audio_probability(inp))
+                    return prob >= self.vad_threshold, vad_state
+                probs = vad(inp[None, :])
+                prob = float(np.max(probs))
+                return prob >= self.vad_threshold, vad_state
+            except Exception:
+                pass
+
+        return rms > self.energy_threshold, vad_state
 
     @staticmethod
     def _is_hallucination(text: str) -> bool:
@@ -29,74 +92,179 @@ class SpeechToText:
             return True
         return False
 
-    def listen(
-        self,
-        duration: float = 12.0,
-        silence_duration: float = 1.2,
-        energy_threshold: float = 0.015,
-    ) -> str:
-        fs = 16000
-        block_duration = 0.1
-        block_samples = int(fs * block_duration)
-
-        sd.stop()
-        pre_roll = deque(maxlen=5)
-        chunks = []
-        speech_started = False
-        consecutive_speech = 0
-        silent_blocks = 0
-        max_silent_blocks = int(silence_duration / block_duration)
-        max_blocks = int(duration / block_duration)
-
-        print("Listening...")
-        with sd.InputStream(
-            samplerate=fs,
-            channels=1,
-            dtype="float32",
-            blocksize=block_samples,
-            device=self.device,
-        ) as stream:
-            for _ in range(max_blocks):
-                data, _ = stream.read(block_samples)
-                mono = np.squeeze(data).copy()
-                rms = float(np.sqrt(np.mean(mono ** 2)))
-
-                if rms > energy_threshold:
-                    consecutive_speech += 1
-                    if not speech_started and consecutive_speech >= 3:
-                        speech_started = True
-                        chunks.extend(list(pre_roll))
-                    if speech_started:
-                        chunks.append(mono)
-                    else:
-                        pre_roll.append(mono)
-                    silent_blocks = 0
-                elif speech_started:
-                    chunks.append(mono)
-                    silent_blocks += 1
-                    if silent_blocks >= max_silent_blocks:
-                        break
-                else:
-                    consecutive_speech = 0
-                    pre_roll.append(mono)
-
-        if not chunks or not speech_started:
-            return ""
-
-        audio = np.concatenate(chunks).astype(np.float32)
+    def _transcribe_audio(self, audio: np.ndarray) -> str:
         segments, _ = self.model.transcribe(
             audio,
             language="en",
             beam_size=1,
             condition_on_previous_text=False,
             no_speech_threshold=0.6,
-            initial_prompt="Luna, weather, calendar, drive, gmail, tasks, volume, timer, open, search.",
+            initial_prompt="Luna, weather, calendar, drive, gmail, tasks, timer, open, search.",
         )
         text = " ".join(seg.text.strip() for seg in segments).strip()
-
         if self._is_hallucination(text):
-            print(f"DEBUG STT (filtered hallucination): {text}")
             return ""
+        return text
+
+    def clear_carry(self) -> None:
+        self._carry_text = ""
+
+    def listen(
+        self,
+        duration: float = 12.0,
+        silence_duration: float = 0.9,
+        energy_threshold: Optional[float] = None,
+        on_partial: Optional[Callable[[str], None]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> str:
+        """
+        Listen for a single utterance using Silero VAD with pre-roll buffering,
+        streaming partial transcription, and unfinished-sentence grace extension.
+        """
+        if energy_threshold is not None:
+            self.energy_threshold = float(energy_threshold)
+
+        fs = 16000
+        block_samples = 512  # 32 ms frames (optimal for Silero VAD @ 16kHz)
+        block_duration = block_samples / fs
+
+        try:
+            sd.stop()
+        except Exception:
+            pass
+
+        pre_roll = deque(maxlen=10)  # ~320 ms pre-speech ring buffer
+        chunks = []
+        speech_started = False
+        consecutive_speech = 0
+        silent_blocks = 0
+        base_silent_blocks = max(1, int(silence_duration / block_duration))
+        grace_blocks = int(self.unfinished_grace_sec / block_duration)
+        max_silent_blocks = base_silent_blocks
+        max_blocks = max(1, int(duration / block_duration))
+
+        last_partial_time = time.monotonic()
+        last_partial_text = ""
+        vad_state = None
+
+        print("Listening...")
+        try:
+            with sd.InputStream(
+                samplerate=fs,
+                channels=1,
+                dtype="float32",
+                blocksize=block_samples,
+                device=self.device,
+            ) as stream:
+                for _ in range(max_blocks):
+                    if cancel_check and cancel_check():
+                        return ""
+                    data, _ = stream.read(block_samples)
+                    mono = np.squeeze(data).copy()
+                    is_speech, vad_state = self._is_speech_frame(mono, vad_state)
+
+                    if is_speech:
+                        consecutive_speech += 1
+                        if not speech_started and consecutive_speech >= 3:
+                            speech_started = True
+                            chunks.extend(list(pre_roll))
+                        if speech_started:
+                            chunks.append(mono)
+                        else:
+                            pre_roll.append(mono)
+                        silent_blocks = 0
+                    elif speech_started:
+                        chunks.append(mono)
+                        silent_blocks += 1
+
+                        # Streaming partial every ~0.65s while user pauses/speaks
+                        now = time.monotonic()
+                        if on_partial and (now - last_partial_time) >= 0.65 and len(chunks) >= 10:
+                            last_partial_time = now
+                            partial_audio = np.concatenate(chunks).astype(np.float32)
+                            partial = self._transcribe_audio(partial_audio)
+                            if partial and partial != last_partial_text:
+                                last_partial_text = partial
+                                try:
+                                    on_partial(partial)
+                                except Exception:
+                                    pass
+                                if _UNFINISHED_TAIL_RE.search(partial):
+                                    max_silent_blocks = base_silent_blocks + grace_blocks
+                                else:
+                                    max_silent_blocks = base_silent_blocks
+
+                        if silent_blocks >= max_silent_blocks:
+                            break
+                    else:
+                        consecutive_speech = 0
+                        pre_roll.append(mono)
+        except Exception as e:
+            print(f"Microphone error in STT.listen: {e}")
+            return ""
+
+        if not chunks or not speech_started:
+            return ""
+
+        audio = np.concatenate(chunks).astype(np.float32)
+        text = self._transcribe_audio(audio)
+        if not text:
+            return ""
+
+        if self._carry_text:
+            text = f"{self._carry_text} {text}".strip()
+            self._carry_text = ""
 
         print(f"DEBUG STT: {text}")
         return text
+
+    def watch_barge_in(
+        self,
+        stop_event: threading.Event,
+        on_barge_in: Callable[[], None],
+        consecutive_frames: int = 4,
+    ) -> threading.Thread:
+        """
+        Monitor the microphone while Luna is speaking. If sustained user speech
+        is detected (>= consecutive_frames of 32ms), invoke on_barge_in() once
+        and exit.
+        """
+        def _monitor():
+            fs = 16000
+            block_samples = 512
+            hits = 0
+            vad_state = None
+            try:
+                with sd.InputStream(
+                    samplerate=fs,
+                    channels=1,
+                    dtype="float32",
+                    blocksize=block_samples,
+                    device=self.device,
+                ) as stream:
+                    while not stop_event.is_set():
+                        data, _ = stream.read(block_samples)
+                        if stop_event.is_set():
+                            break
+                        mono = np.squeeze(data).copy()
+                        # Higher threshold during playback to reject speaker bleed
+                        rms = float(np.sqrt(np.mean(mono ** 2)))
+                        if rms < max(self.energy_threshold * 1.4, 0.02):
+                            hits = 0
+                            continue
+                        is_speech, vad_state = self._is_speech_frame(mono, vad_state)
+                        if is_speech:
+                            hits += 1
+                            if hits >= consecutive_frames:
+                                try:
+                                    on_barge_in()
+                                finally:
+                                    return
+                        else:
+                            hits = 0
+            except Exception as e:
+                print(f"Barge-in monitor stopped: {e}")
+
+        t = threading.Thread(target=_monitor, daemon=True)
+        t.start()
+        return t

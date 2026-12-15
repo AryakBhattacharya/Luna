@@ -59,8 +59,11 @@ class Worker(QThread, _AgentWorkerMixin):
 
 class VoiceWorker(QThread, _AgentWorkerMixin):
     user_text_ready = pyqtSignal(str)
+    partial_received = pyqtSignal(str)
     chunk_received = pyqtSignal(str)
     speaking_started = pyqtSignal()
+    barge_in_detected = pyqtSignal()
+    state_changed = pyqtSignal(str)
     step_updated = pyqtSignal(str)
     approval_requested = pyqtSignal(str, dict, int, str)
     finished = pyqtSignal(object, object)
@@ -74,8 +77,11 @@ class VoiceWorker(QThread, _AgentWorkerMixin):
     def run(self):
         text, response = self.controller.process_voice(
             on_user_text=self.user_text_ready.emit,
+            on_partial=self.partial_received.emit,
             on_chunk=self.chunk_received.emit,
             on_speaking=self.speaking_started.emit,
+            on_barge_in=self.barge_in_detected.emit,
+            on_state=self.state_changed.emit,
             attachment_path=self.attachment_path,
             on_step=self.step_updated.emit,
             approval_callback=self._request_approval,

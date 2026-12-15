@@ -1,0 +1,257 @@
+{
+  "profiles": [
+    {
+      "id": "edge_ava",
+      "name": "Ava (Edge Neural \u00b7 Expressive)",
+      "engine": "edge_tts",
+      "voice_id": "en-US-AvaNeural",
+      "sample_path": "",
+      "language": "en-US",
+      "settings": {
+        "speed": 1.02,
+        "intensity": 0.85,
+        "pitch_offset_hz": 0
+      },
+      "emotion_capabilities": {
+        "rate_prosody": true,
+        "pitch_prosody": true,
+        "pauses": true,
+        "voice_cloning": false,
+        "multilingual": true,
+        "streaming_latency": "low"
+      },
+      "prosody_config": {},
+      "is_default": false
+    },
+    {
+      "id": "edge_jenny",
+      "name": "Jenny (Edge Neural \u00b7 Warm)",
+      "engine": "edge_tts",
+      "voice_id": "en-US-JennyNeural",
+      "sample_path": "",
+      "language": "en-US",
+      "settings": {
+        "speed": 1.0,
+        "intensity": 0.8,
+        "pitch_offset_hz": 0
+      },
+      "emotion_capabilities": {
+        "rate_prosody": true,
+        "pitch_prosody": true,
+        "pauses": true,
+        "voice_cloning": false,
+        "multilingual": true,
+        "streaming_latency": "low"
+      },
+      "prosody_config": {},
+      "is_default": false
+    },
+    {
+      "id": "edge_sonia",
+      "name": "Sonia (Edge Neural \u00b7 Crisp UK)",
+      "engine": "edge_tts",
+      "voice_id": "en-GB-SoniaNeural",
+      "sample_path": "",
+      "language": "en-GB",
+      "settings": {
+        "speed": 1.0,
+        "intensity": 0.8,
+        "pitch_offset_hz": 0
+      },
+      "emotion_capabilities": {
+        "rate_prosody": true,
+        "pitch_prosody": true,
+        "pauses": true,
+        "voice_cloning": false,
+        "multilingual": true,
+        "streaming_latency": "low"
+      },
+      "prosody_config": {},
+      "is_default": false
+    },
+    {
+      "id": "kokoro_heart",
+      "name": "Kokoro Heart (Local ONNX)",
+      "engine": "kokoro_onnx",
+      "voice_id": "af_heart",
+      "sample_path": "",
+      "language": "en-us",
+      "settings": {
+        "speed": 1.0,
+        "intensity": 0.75,
+        "pitch_offset_hz": 0
+      },
+      "emotion_capabilities": {
+        "rate_prosody": true,
+        "pitch_prosody": false,
+        "pauses": true,
+        "voice_cloning": false,
+        "multilingual": true,
+        "streaming_latency": "very_low"
+      },
+      "prosody_config": {},
+      "is_default": false
+    },
+    {
+      "id": "xtts_maddie",
+      "name": "Maddie (XTTS v2 Clone)",
+      "engine": "xtts_v2",
+      "voice_id": "Maddie",
+      "sample_path": "audio/voices/Maddie.wav",
+      "language": "en",
+      "settings": {
+        "speed": 1.0,
+        "intensity": 0.7,
+        "pitch_offset_hz": 0
+      },
+      "emotion_capabilities": {
+        "rate_prosody": true,
+        "pitch_prosody": false,
+        "pauses": true,
+        "voice_cloning": true,
+        "multilingual": true,
+        "streaming_latency": "medium_high"
+      },
+      "prosody_config": {},
+      "is_default": false
+    },
+    {
+      "id": "xtts_starling",
+      "name": "Starling (XTTS v2 Clone)",
+      "engine": "xtts_v2",
+      "voice_id": "Starling",
+      "sample_path": "audio/voices/Starling.wav",
+      "language": "en",
+      "settings": {
+        "speed": 1.0,
+        "intensity": 0.7,
+        "pitch_offset_hz": 0
+      },
+      "emotion_capabilities": {
+        "rate_prosody": true,
+        "pitch_prosody": false,
+        "pauses": true,
+        "voice_cloning": true,
+        "multilingual": true,
+        "streaming_latency": "medium_high"
+      },
+      "prosody_config": {},
+      "is_default": false
+    },
+    {
+      "id": "pyttsx3_local",
+      "name": "System Offline (pyttsx3)",
+      "engine": "pyttsx3",
+      "voice_id": "default",
+      "sample_path": "",
+      "language": "en",
+      "settings": {
+        "speed": 1.0,
+        "intensity": 0.5,
+        "pitch_offset_hz": 0
+      },
+      "emotion_capabilities": {
+        "rate_prosody": true,
+        "pitch_prosody": false,
+        "pauses": true,
+        "voice_cloning": false,
+        "multilingual": false,
+        "streaming_latency": "very_low"
+      },
+      "prosody_config": {},
+      "is_default": false
+    },
+    {
+      "id": "kokoro_bella",
+      "name": "Bella (Kokoro Local \u00b7 US Female)",
+      "engine": "kokoro_onnx",
+      "voice_id": "af_bella",
+      "sample_path": "",
+      "language": "en-us",
+      "settings": {
+        "speed": 1.0,
+        "intensity": 0.8,
+        "pitch_offset_hz": 0
+      },
+      "emotion_capabilities": {
+        "rate_prosody": true,
+        "pitch_prosody": false,
+        "pauses": true,
+        "voice_cloning": false,
+        "multilingual": true,
+        "streaming_latency": "very_low"
+      },
+      "prosody_config": {},
+      "is_default": true
+    },
+    {
+      "id": "kokoro_nicole",
+      "name": "Nicole (Kokoro Local \u00b7 US Female)",
+      "engine": "kokoro_onnx",
+      "voice_id": "af_nicole",
+      "sample_path": "",
+      "language": "en-us",
+      "settings": {
+        "speed": 1.0,
+        "intensity": 0.8,
+        "pitch_offset_hz": 0
+      },
+      "emotion_capabilities": {
+        "rate_prosody": true,
+        "pitch_prosody": false,
+        "pauses": true,
+        "voice_cloning": false,
+        "multilingual": true,
+        "streaming_latency": "very_low"
+      },
+      "prosody_config": {},
+      "is_default": false
+    },
+    {
+      "id": "kokoro_sarah",
+      "name": "Sarah (Kokoro Local \u00b7 US Female)",
+      "engine": "kokoro_onnx",
+      "voice_id": "af_sarah",
+      "sample_path": "",
+      "language": "en-us",
+      "settings": {
+        "speed": 1.0,
+        "intensity": 0.8,
+        "pitch_offset_hz": 0
+      },
+      "emotion_capabilities": {
+        "rate_prosody": true,
+        "pitch_prosody": false,
+        "pauses": true,
+        "voice_cloning": false,
+        "multilingual": true,
+        "streaming_latency": "very_low"
+      },
+      "prosody_config": {},
+      "is_default": false
+    },
+    {
+      "id": "kokoro_emma",
+      "name": "Emma (Kokoro Local \u00b7 UK Female)",
+      "engine": "kokoro_onnx",
+      "voice_id": "bf_emma",
+      "sample_path": "",
+      "language": "en-gb",
+      "settings": {
+        "speed": 1.0,
+        "intensity": 0.8,
+        "pitch_offset_hz": 0
+      },
+      "emotion_capabilities": {
+        "rate_prosody": true,
+        "pitch_prosody": false,
+        "pauses": true,
+        "voice_cloning": false,
+        "multilingual": true,
+        "streaming_latency": "very_low"
+      },
+      "prosody_config": {},
+      "is_default": false
+    }
+  ]
+}

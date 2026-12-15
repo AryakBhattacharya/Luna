@@ -5,8 +5,17 @@ from datetime import datetime
 
 from services.llm_client import LLMClient
 from engine.agent_loop import AgentLoop, INSTANT_TOOLS
+from engine.cognitive_engine import (
+    DeepLayer,
+    ReflectionLayer,
+    SpeechSegment,
+    SurfaceLayer,
+    parse_speech_segments,
+)
+from engine.dynamic_state import DynamicStateManager
 from engine.evolution_engine import EvolutionEngine
 from engine.pattern_interpreter import PatternInterpreter
+from engine.proactivity_manager import CompanionProactivityManager
 from engine.profile_extractor import extract_profile_facts
 from engine.tool_router import ToolRouter
 from engine.tool_schemas import TOOL_SCHEMAS
@@ -30,6 +39,11 @@ class ConversationManager:
         self.state = StateManager.load_state()
         self.llm = LLMClient()
         self.evolution_engine = EvolutionEngine()
+        self.dynamic_state_manager = DynamicStateManager()
+        self.surface_layer = SurfaceLayer()
+        self.deep_layer = DeepLayer()
+        self.reflection_layer = ReflectionLayer()
+        self.proactivity_manager = CompanionProactivityManager()
 
         self.app_index = AppIndexer.build_index()
         self.memory_store = MemoryStore()
@@ -74,6 +88,7 @@ class ConversationManager:
         self.llm.set_active_model(None, None)
         self.current_session_id = self.memory_store.create_session("New Chat", workspace_path=ws)
         self.history = []
+        self.dynamic_state_manager.reset_session_transient()
         return self.current_session_id
 
     def load_session(self, session_id: str) -> list:
@@ -218,7 +233,10 @@ class ConversationManager:
         on_step=None,
         approval_callback=None,
         cancel_check=None,
+        interrupted_speech: str = "",
+        on_reflection=None,
     ):
+        self.proactivity_manager.note_user_activity()
         router_prompt = self._build_tool_router_prompt()
         agent_result = self.agent_loop.run(
             user_input=user_input,
@@ -246,7 +264,11 @@ class ConversationManager:
             )
             self._schedule_profile_extraction(user_input, response_text)
         else:
-            response_text = self._handle_conversation_mode(user_input)
+            response_text = self._handle_conversation_mode(
+                user_input,
+                interrupted_speech=interrupted_speech,
+                on_reflection=on_reflection,
+            )
             self._schedule_profile_extraction(user_input, response_text)
 
         self.last_response = response_text
@@ -259,11 +281,16 @@ class ConversationManager:
         on_step=None,
         approval_callback=None,
         cancel_check=None,
+        interrupted_speech: str = "",
+        on_surface_ack=None,
+        on_segment=None,
+        on_reflection=None,
     ):
         """
         Streaming variant of handle_user_input(): runs AgentLoop when tools are
-        needed, or streams conversation tokens via on_chunk(delta) for low-latency TTS.
+        needed, or runs Surface -> Deep -> Reflection for low-latency emotion-aware TTS.
         """
+        self.proactivity_manager.note_user_activity()
         router_prompt = self._build_tool_router_prompt()
         agent_result = self.agent_loop.run(
             user_input=user_input,
@@ -284,6 +311,10 @@ class ConversationManager:
             response_text = self._summarize_agent_result(user_input, agent_result)
             if on_chunk:
                 on_chunk(response_text)
+            if on_segment:
+                _, segs = parse_speech_segments(response_text)
+                for seg in segs:
+                    on_segment(seg)
             self.history.append({"role": "user", "content": user_input})
             self.history.append({"role": "assistant", "content": response_text})
             self.memory_store.add_message("user", user_input, session_id=self.current_session_id)
@@ -295,10 +326,43 @@ class ConversationManager:
             self.last_response = response_text
             return response_text
 
-        system_prompt = self._build_conversation_prompt()
-        messages = [{"role": "system", "content": system_prompt}]
-        messages.extend(self.history[-6:])
-        messages.append({"role": "user", "content": user_input})
+        # Tier 1: Surface reflex check
+        surface = self.surface_layer.evaluate(
+            user_input=user_input,
+            voice_mode=True,
+            llm_client=self.llm,
+            interrupted_context=interrupted_speech,
+        )
+        if surface.status == "not_for_me":
+            return ""
+
+        surface_blurt = ""
+        if surface.mode == "say+think" and surface.acknowledgement:
+            surface_blurt = surface.acknowledgement
+            if on_surface_ack:
+                on_surface_ack(
+                    SpeechSegment(
+                        text=surface_blurt,
+                        emotion=surface.emotion,
+                        register=surface.register,
+                        pause_after=0.2,
+                    )
+                )
+
+        # Update DynamicState before building Deep prompt
+        dyn = self.dynamic_state_manager.update_from_turn(
+            user_input=user_input,
+            evolution_state=self.state,
+            surface_intent=surface.intent,
+            interrupted=bool(interrupted_speech),
+        )
+
+        messages = self._build_deep_messages(
+            user_input=user_input,
+            voice_mode=True,
+            surface_blurt=surface_blurt,
+            interrupted_speech=interrupted_speech,
+        )
 
         chunks = []
         for delta in self.llm.generate_response_stream(messages, user_input=user_input, tool_mode=False):
@@ -308,13 +372,25 @@ class ConversationManager:
             if on_chunk:
                 on_chunk(delta)
 
-        response_text = "".join(chunks).strip()
+        raw_response = "".join(chunks).strip()
+        clean_response, segments = parse_speech_segments(
+            raw_response,
+            default_emotion=dyn.current_mood if dyn.current_mood in ("curious", "amused", "concerned", "playful", "warm") else "neutral",
+            default_register=dyn.current_tone,
+        )
+        response_text = clean_response or raw_response
+
+        if on_segment and not (cancel_check and cancel_check()):
+            for seg in segments:
+                on_segment(seg)
+
         self.history.append({"role": "user", "content": user_input})
         self.history.append({"role": "assistant", "content": response_text})
         self.memory_store.add_message("user", user_input, session_id=self.current_session_id)
         self.memory_store.add_message("assistant", response_text, session_id=self.current_session_id)
         self._record_interaction(user_input, response_text, "conversation")
         self._schedule_profile_extraction(user_input, response_text)
+        self._schedule_reflection(user_input, response_text, on_reflection=on_reflection)
         self.last_response = response_text
         return response_text
 
@@ -322,18 +398,41 @@ class ConversationManager:
     # CONVERSATION MODE (UNCENSORED MODEL)
     # =========================================
 
-    def _handle_conversation_mode(self, user_input: str):
-        system_prompt = self._build_conversation_prompt()
+    def _handle_conversation_mode(
+        self,
+        user_input: str,
+        interrupted_speech: str = "",
+        on_reflection=None,
+    ):
+        surface = self.surface_layer.evaluate(
+            user_input=user_input,
+            voice_mode=False,
+            interrupted_context=interrupted_speech,
+        )
+        dyn = self.dynamic_state_manager.update_from_turn(
+            user_input=user_input,
+            evolution_state=self.state,
+            surface_intent=surface.intent,
+            interrupted=bool(interrupted_speech),
+        )
 
-        messages = [{"role": "system", "content": system_prompt}]
-        messages.extend(self.history[-8:])
-        messages.append({"role": "user", "content": user_input})
+        messages = self._build_deep_messages(
+            user_input=user_input,
+            voice_mode=False,
+            interrupted_speech=interrupted_speech,
+        )
 
-        response_text = self.llm.generate_response(
+        raw_response = self.llm.generate_response(
             messages,
             user_input=user_input,
             tool_mode=False,
         )
+        clean_response, _ = parse_speech_segments(
+            raw_response,
+            default_emotion="neutral",
+            default_register=dyn.current_tone,
+        )
+        response_text = clean_response or raw_response
 
         self.history.append({"role": "user", "content": user_input})
         self.history.append({"role": "assistant", "content": response_text})
@@ -341,39 +440,101 @@ class ConversationManager:
         self.memory_store.add_message("assistant", response_text, session_id=self.current_session_id)
 
         self._record_interaction(user_input, response_text, "conversation")
+        self._schedule_reflection(user_input, response_text, on_reflection=on_reflection)
 
         return response_text
+
+    def _schedule_reflection(self, user_input: str, response_text: str, on_reflection=None):
+        def _after(ref: dict):
+            # Only apply validated evolution updates when reflection finds clear evidence
+            if ref.get("insight_acknowledged"):
+                ev = {
+                    "insight_given": True,
+                    "insight_acknowledged": True,
+                    "directive_given": False,
+                    "action_completed": False,
+                    "user_resistance_level": float(ref.get("user_resistance", 0.2)),
+                    "misjudgment_occurred": False,
+                }
+                self.evolution_engine.process_event(ev, self.state)
+                StateManager.save_state(self.state)
+            if on_reflection:
+                on_reflection(ref)
+
+        self.reflection_layer.schedule(
+            llm_client=self.llm,
+            user_input=user_input,
+            assistant_response=response_text,
+            dynamic_state_mgr=self.dynamic_state_manager,
+            evolution_engine=self.evolution_engine,
+            evolution_state=self.state,
+            memory_store=self.memory_store,
+            session_id=self.current_session_id,
+            on_complete=_after,
+        )
 
     # =========================================
     # SYSTEM PROMPT BUILDER
     # =========================================
 
-    def _build_conversation_prompt(self):
-        core_identity = self._load_file("core/persona/core_identity.txt")
-
-        state = self.state
-        dominance = state.get("dominance_level", 0.4)
-        resistance = state.get("recent_resistance_level", 0.2)
-        trust = state.get("trust_level", 0.5)
-        proactive = state.get("proactivity_enabled", False)
-
-        insights = PatternInterpreter.interpret(self.pattern_memory)
-        insight_context = "Insights: " + "; ".join(insights)
-
+    def _get_location_context(self) -> str:
         from utils.location import get_current_location
         loc = get_current_location()
         loc_str = f"{loc.get('city', '')}, {loc.get('region', '')}, {loc.get('country', '')}".strip(", ")
-        location_context = f"User Location: {loc_str}" if loc_str else ""
+        return f"User Location: {loc_str}" if loc_str else ""
 
+    def _get_memories_block(self, user_input: str) -> str:
+        if hasattr(self.memory_store, "retrieve_relevant_memories"):
+            try:
+                return self.memory_store.retrieve_relevant_memories(
+                    user_input,
+                    session_id=self.current_session_id,
+                    limit=5,
+                )
+            except Exception:
+                return ""
+        return ""
+
+    def _build_deep_messages(
+        self,
+        user_input: str,
+        voice_mode: bool = False,
+        surface_blurt: str = "",
+        interrupted_speech: str = "",
+    ) -> list:
+        core_identity = self._load_file("core/persona/core_identity.txt")
+        insights = PatternInterpreter.interpret(self.pattern_memory)
+        directives = self.dynamic_state_manager.build_behavioral_directives(
+            evolution_state=self.state,
+            pattern_insights=insights,
+        )
+        return self.deep_layer.build_messages(
+            core_identity=core_identity,
+            behavioral_directives=directives,
+            history=self.history,
+            user_input=user_input,
+            memories_block=self._get_memories_block(user_input),
+            location_context=self._get_location_context(),
+            profile_summary=self.memory_store.get_profile_summary(),
+            voice_mode=voice_mode,
+            surface_blurt=surface_blurt,
+            interrupted_speech=interrupted_speech,
+        )
+
+    def _build_conversation_prompt(self):
+        core_identity = self._load_file("core/persona/core_identity.txt")
+        insights = PatternInterpreter.interpret(self.pattern_memory)
+        directives = self.dynamic_state_manager.build_behavioral_directives(
+            evolution_state=self.state,
+            pattern_insights=insights,
+        )
+        location_context = self._get_location_context()
         profile_summary = self.memory_store.get_profile_summary()
-
         return (
             f"{core_identity}\n\n"
-            "Response Calibration:\n"
-            f"- dominance={dominance}, resistance={resistance}, trust={trust}, proactivity={proactive}\n"
+            f"{directives}\n"
             "- Keep replies concise (1-3 sentences for voice), natural, and in-character.\n"
             "- Never use generic customer-service phrasing.\n"
-            f"{insight_context}\n"
             f"{location_context}\n"
             f"{profile_summary}"
         ).strip()
