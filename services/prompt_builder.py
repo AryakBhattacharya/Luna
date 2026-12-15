@@ -2,41 +2,11 @@
 
 from dataclasses import dataclass, field
 
+from services.style_system import VIDEO_STYLES, get_style_preset
+
 VISUAL_STYLE_PRESETS = {
-    "Cinematic 3D Animation": (
-        "cinematic 3D animated storytelling, high-quality stylized 3D environments, "
-        "expressive appealing characters with consistent proportions, detailed historical costumes "
-        "and architecture, volumetric cinematic lighting, atmospheric depth, physically believable "
-        "movement, smooth deliberate camera work, film-quality composition, rich color grading"
-    ),
-    "Animated Storybook": (
-        "animated 3D storybook illustration, warm tactile textures, charming stylized characters, "
-        "hand-crafted miniature world feel, soft golden rim lighting, cohesive storybook color palette"
-    ),
-    "Stylized Historical Animation": (
-        "stylized 3D historical animation, period-accurate architecture and attire, rich painterly "
-        "surface detail, dramatic chiaroscuro lighting, cohesive animated short film aesthetic"
-    ),
-    "Stylized 3D Feature": (
-        "stylized 3D feature animation aesthetic, expressive facial animation, soft subsurface "
-        "scattering, appealing rounded silhouettes, vibrant atmospheric lighting, theatrical framing"
-    ),
-    "Photorealistic Cinematic": (
-        "photorealistic 35mm cinema, natural skin and material textures, anamorphic lens depth, "
-        "realistic lighting and weather, steady cinematic camera movement"
-    ),
-    "Dark Fantasy Animation": (
-        "dark fantasy stylized 3D animation, moody atmospheric fog, dramatic torchlight and moonlight, "
-        "intricate gothic textures, high-contrast cinematic color grading"
-    ),
-    "Watercolor Storybook": (
-        "animated watercolor storybook, delicate ink outlines, layered watercolor washes, "
-        "textured paper grain, gentle poetic motion, warm nostalgic palette"
-    ),
-    "Documentary": (
-        "historical documentary visual style, clear establishing shots, measured camera pans, "
-        "authentic period atmosphere, natural balanced lighting"
-    ),
+    name: preset.build_positive_fragment(for_video=True)
+    for name, preset in VIDEO_STYLES.items()
 }
 
 DEFAULT_HISTORICAL_NEGATIVE = (
@@ -218,6 +188,12 @@ class PromptBuilder:
     @staticmethod
     def build_negative_prompt(project, scene) -> str:
         parts = []
+        style_preset = get_style_preset(
+            getattr(project, "visual_style_preset", "Cinematic 3D Animation"),
+            media_type="video",
+        )
+        if style_preset.negative_prompt:
+            parts.append(style_preset.negative_prompt)
         if getattr(scene, "inherit_negative_prompt", True):
             g_neg = getattr(project, "global_negative_prompt", "") or ""
             if g_neg.strip():

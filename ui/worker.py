@@ -229,6 +229,8 @@ class ImageGenWorker(QThread):
         steps: int = 25,
         cfg: float = 6.5,
         seed: int = -1,
+        sampler_name: str = "dpmpp_2m",
+        scheduler: str = "karras",
         output_dir: str = "",
     ):
         super().__init__()
@@ -241,6 +243,8 @@ class ImageGenWorker(QThread):
         self.steps = steps
         self.cfg = cfg
         self.seed = seed
+        self.sampler_name = sampler_name
+        self.scheduler = scheduler
         self.output_dir = output_dir
         self._cancelled = False
 
@@ -263,6 +267,8 @@ class ImageGenWorker(QThread):
             steps=self.steps,
             cfg=self.cfg,
             seed=self.seed,
+            sampler_name=self.sampler_name,
+            scheduler=self.scheduler,
             output_dir=self.output_dir,
             on_status=self.status_updated.emit,
             on_progress=self.progress_updated.emit,
@@ -332,6 +338,8 @@ class VideoGenWorker(QThread):
             steps=self.steps,
             cfg=self.cfg,
             seed=self.seed,
+            sampler_name=self.sampler_name,
+            scheduler=self.scheduler,
             output_dir=self.output_dir,
             upscale_720p=self.upscale_720p,
             on_status=self.status_updated.emit,

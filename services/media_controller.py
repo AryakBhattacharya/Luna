@@ -8,10 +8,19 @@ import shutil
 import threading
 
 from services.comfy_client import ComfyClient
+from services.generation_logger import GenerationLogEntry, GenerationLogger
 from services.image_generator import generate_image
 from services.media_job_store import MediaJob, MediaJobStore
-from services.prompt_builder import DEFAULT_HISTORICAL_NEGATIVE, PromptBuilder, VisualBible
+from services.model_registry import select_best_model
+from services.prompt_builder import PromptBuilder, VisualBible
+from services.prompt_fidelity import validate_image_fidelity
+from services.prompt_intelligence import (
+    ReferenceImageSpec,
+    classify_visual_style,
+    process_media_request,
+)
 from services.script_to_video import ScriptToVideoConfig, prepare_project_from_script
+from services.style_system import get_style_preset
 from services.timeline_engine import apply_timeline_plan
 from services.video_assembler import RenderConfig, assemble_project
 from services.video_generator import generate_video
@@ -74,7 +83,14 @@ def classify_media_intent(
         return IntentResult(intent="image_edit", prompt=raw, title="Image Variation")
 
     has_create = any(v in low for v in _CREATE_VERBS)
-    if not has_create:
+    explicit_image_phrase = bool(
+        re.match(
+            r"^(?:a\s+)?(?:photorealistic|realistic|anime|cinematic|watercolor|oil\s+painting|3d)\s+"
+            r"(?:image|picture|photo|photograph|portrait|illustration)\b",
+            low,
+        )
+    )
+    if not has_create and not explicit_image_phrase:
         return IntentResult(intent="normal_chat")
 
     mentions_video = any(
@@ -107,18 +123,11 @@ def classify_media_intent(
     elif any(k in low for k in ("1:1", "square")):
         aspect = "1:1"
 
-    # Extract style preset
-    style = "Cinematic 3D Animation"
-    if "watercolor" in low:
-        style = "Watercolor Storybook"
-    elif "storybook" in low:
-        style = "Animated Storybook"
-    elif "dark fantasy" in low:
-        style = "Dark Fantasy Animation"
-    elif "photorealistic" in low or "realistic" in low:
-        style = "Photorealistic Cinematic"
-    elif "documentary" in low:
-        style = "Documentary"
+    # Extract style preset using unified style classifier
+    style, _src = classify_visual_style(
+        raw,
+        media_type="video" if mentions_video else "image",
+    )
 
     if mentions_video:
         return IntentResult(
@@ -142,27 +151,41 @@ def classify_media_intent(
 class MediaController:
     """Centralized orchestration layer between Luna Chat, Studio Workspaces, and ComfyUI/TTS/FFmpeg."""
 
-    def __init__(self, job_store: MediaJobStore | None = None, studio_store: VideoStudioStore | None = None):
+    def __init__(
+        self,
+        job_store: MediaJobStore | None = None,
+        studio_store: VideoStudioStore | None = None,
+        gen_logger: GenerationLogger | None = None,
+    ):
         self.job_store = job_store or MediaJobStore()
         self.studio_store = studio_store or VideoStudioStore()
+        self.gen_logger = gen_logger or GenerationLogger()
         self.comfy = ComfyClient()
 
-    def available_image_model(self) -> tuple[str, str]:
+    def list_installed_image_models(self) -> list[tuple[str, str]]:
         ckpts = self.comfy.list_models("checkpoints")
-        if ckpts:
-            return "sdxl", ckpts[0]
         unets = self.comfy.list_models("diffusion_models") + self.comfy.list_models("unet")
-        if unets:
-            return "flux", unets[0]
-        return "sdxl", ""
+        return [("sdxl", c) for c in ckpts] + [("flux", u) for u in unets]
+
+    def list_installed_video_models(self) -> list[tuple[str, str]]:
+        diffs = self.comfy.list_models("diffusion_models") + self.comfy.list_models("unet")
+        ckpts = self.comfy.list_models("checkpoints")
+        return [("wan", d) for d in diffs] + [("ltx", c) for c in ckpts]
+
+    def available_image_model(self, style_id: str = "photorealistic", explicit_model: str = "") -> tuple[str, str]:
+        installed = self.list_installed_image_models()
+        if not installed:
+            return "sdxl", ""
+        style = get_style_preset(style_id, media_type="image")
+        cap, _ = select_best_model(installed, style=style, explicit_model=explicit_model)
+        if cap:
+            return cap.pipeline, cap.model_id
+        return installed[0]
 
     def available_video_model(self) -> tuple[str, str]:
-        diffs = self.comfy.list_models("diffusion_models") + self.comfy.list_models("unet")
-        if diffs:
-            return "wan", diffs[0]
-        ckpts = self.comfy.list_models("checkpoints")
-        if ckpts:
-            return "ltx", ckpts[0]
+        installed = self.list_installed_video_models()
+        if installed:
+            return installed[0]
         return "wan", ""
 
     def create_chat_job(
@@ -209,38 +232,142 @@ class MediaController:
             return _emit(stage, job.progress_pct, error=err_msg, cancelled=(stage == "CANCELLED"))
 
     def _run_image_job(self, job: MediaJob, _emit, cancel_check) -> MediaJob:
-        pipeline, model_name = self.available_image_model()
-        if not model_name:
+        installed = self.list_installed_image_models()
+        if not installed:
             return _emit(
                 "FAILED",
                 0,
                 error="No local image checkpoint found in F:\\Luna Models\\ComfyUI\\models\\checkpoints.",
             )
 
-        _emit("GENERATING_REFERENCE_IMAGES", 10)
-        plan = job.plan or {}
+        plan = dict(job.plan or {})
+        refs = [
+            ReferenceImageSpec.from_dict(r)
+            for r in plan.get("references", [])
+            if isinstance(r, dict) and r.get("path")
+        ]
+        processed = process_media_request(
+            job.user_request,
+            media_type="image",
+            explicit_style=plan.get("style_preset", ""),
+            prompt_mode=plan.get("prompt_mode", "Direct"),
+            creative_template_id=plan.get("creative_template", "none"),
+            user_negative_prompt=plan.get("negative_prompt", ""),
+            installed_models=installed,
+            explicit_model=plan.get("model", ""),
+            references=refs,
+        )
+        cap = processed.selected_model
+        pipeline = cap.pipeline if cap else "sdxl"
+        model_name = cap.model_id if cap else installed[0][1]
+
         aspect = plan.get("aspect_ratio", "16:9")
         w, h = (768, 1344) if aspect == "9:16" else ((1024, 1024) if aspect == "1:1" else (1344, 768))
+        steps = int(plan.get("steps") or (cap.default_steps if cap else 25))
+        cfg = float(plan.get("cfg") or (cap.default_cfg if cap else 6.5))
+        sampler_name = plan.get("sampler") or (cap.default_sampler if cap else "dpmpp_2m")
+        scheduler = plan.get("scheduler") or (cap.default_scheduler if cap else "karras")
+        seed = int(plan.get("seed", -1))
+
+        plan.update({
+            "processed_prompt": processed.processed_prompt,
+            "applied_style": processed.applied_style.id,
+            "applied_style_name": processed.applied_style.name,
+            "model": model_name,
+            "pipeline": pipeline,
+            "steps": steps,
+            "cfg": cfg,
+            "sampler": sampler_name,
+            "scheduler": scheduler,
+            "compatibility_warning": processed.compatibility_warning,
+            "scene_plan": processed.scene_plan.to_dict() if processed.scene_plan else {},
+        })
+        _emit("GENERATING_REFERENCE_IMAGES", 10, plan=plan)
 
         with _GPU_SEMAPHORE:
             res = generate_image(
-                prompt=job.user_request,
+                prompt=processed.processed_prompt,
                 model_name=model_name,
                 pipeline_type=pipeline,
-                negative_prompt=DEFAULT_HISTORICAL_NEGATIVE if pipeline == "sdxl" else "",
+                negative_prompt=processed.negative_prompt,
                 width=w,
                 height=h,
+                steps=steps,
+                cfg=cfg,
+                seed=seed,
+                sampler_name=sampler_name,
+                scheduler=scheduler,
                 on_status=lambda _m: None,
                 cancel_check=cancel_check,
             )
 
+        plan["seed"] = res.seed
+        fidelity_dict = {}
+        if res.success and res.file_path and plan.get("validate_fidelity", True):
+            report = validate_image_fidelity(
+                res.file_path,
+                original_prompt=processed.original_prompt,
+                applied_style_name=processed.applied_style.name,
+                scene_plan=processed.scene_plan,
+            )
+            fidelity_dict = report.to_dict()
+            plan["fidelity_report"] = fidelity_dict
+
+        self.gen_logger.log_generation(
+            GenerationLogEntry(
+                log_id="",
+                job_id=job.job_id,
+                session_id=job.session_id,
+                media_type="image",
+                original_prompt=processed.original_prompt,
+                processed_prompt=processed.processed_prompt,
+                prompt_mode=processed.prompt_mode,
+                requested_style=processed.requested_style_id,
+                applied_style=processed.applied_style.id,
+                creative_template=processed.creative_template_id,
+                provider="comfyui",
+                model=model_name,
+                pipeline=pipeline,
+                negative_prompt=processed.negative_prompt,
+                seed=res.seed,
+                parameters={
+                    "width": w,
+                    "height": h,
+                    "steps": steps,
+                    "cfg": cfg,
+                    "sampler": sampler_name,
+                    "scheduler": scheduler,
+                    "scene_plan": plan.get("scene_plan", {}),
+                    "fidelity_report": fidelity_dict,
+                },
+                references=[r.to_dict() for r in refs],
+                request_payload={
+                    "pipeline": pipeline,
+                    "checkpoint": model_name,
+                    "prompt": processed.processed_prompt,
+                    "negative_prompt": processed.negative_prompt,
+                    "width": w,
+                    "height": h,
+                    "steps": steps,
+                    "cfg": cfg,
+                    "seed": res.seed,
+                    "sampler": sampler_name,
+                    "scheduler": scheduler,
+                },
+                output_paths=res.file_paths or ([res.file_path] if res.file_path else []),
+                status="completed" if res.success else "failed",
+                error=res.error,
+            )
+        )
+
         if not res.success:
             stage = "CANCELLED" if (cancel_check and cancel_check()) else "FAILED"
-            return _emit(stage, 0, error=res.error, cancelled=(stage == "CANCELLED"))
+            return _emit(stage, 0, plan=plan, error=res.error, cancelled=(stage == "CANCELLED"))
 
         return _emit(
             "COMPLETED",
             100,
+            plan=plan,
             output_files=res.file_paths or [res.file_path],
             thumbnail_path=res.file_path,
         )

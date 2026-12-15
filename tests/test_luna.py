@@ -72,6 +72,15 @@ class TestLunaCore(unittest.TestCase):
             ("magnitude", "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf"),
         )
 
+    def test_reasoning_effort_override(self):
+        client = LLMClient()
+        default_mod = client.default_model
+        self.assertEqual(client._model_params(default_mod).get("reasoning_effort"), "none")
+        client.set_reasoning_effort("high")
+        self.assertEqual(client._model_params(default_mod).get("reasoning_effort"), "high")
+        client.set_reasoning_effort("none")
+        self.assertEqual(client._model_params(default_mod).get("reasoning_effort"), "none")
+
     def test_memory_store(self):
         store = MemoryStore(":memory:")
         sid = store.create_session("New Chat")
@@ -83,7 +92,7 @@ class TestLunaCore(unittest.TestCase):
 
         sessions = store.list_sessions()
         self.assertEqual(len(sessions), 1)
-        self.assertEqual(sessions[0]["title"], "hello world")
+        self.assertEqual(sessions[0]["title"], "Hello World")
 
         store.delete_session(sid)
         self.assertEqual(len(store.list_sessions()), 0)

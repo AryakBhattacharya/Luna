@@ -6062,5 +6062,35 @@
     "insight_given": true,
     "insight_acknowledged": true,
     "misjudgment_occurred": false
+  },
+  {
+    "interaction_type": "llm_error",
+    "provider": "gemini",
+    "model": "gemini-3.8-flash",
+    "error": "'NoneType' object has no attribute 'content'"
+  },
+  {
+    "interaction_type": "llm_fallback",
+    "provider": "magnitude",
+    "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf"
+  },
+  {
+    "interaction_type": "llm_fatal",
+    "error": "Error code: 409 - {'error': {'message': \"Not enough system memory right now. This model needs 3 GB of system memory and 2.5 GB is available. Quit apps you aren't using, or choose a smaller model.\", 'type': 'model_error', 'param': 'model', 'code': 'memory_shortage'}}"
+  },
+  {
+    "interaction_type": "llm_error",
+    "provider": "gemini",
+    "model": "gemini-3.8-flash",
+    "error": "'NoneType' object has no attribute 'content'"
+  },
+  {
+    "interaction_type": "llm_fallback",
+    "provider": "magnitude",
+    "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf"
+  },
+  {
+    "interaction_type": "llm_fatal",
+    "error": "Error code: 409 - {'error': {'message': \"Not enough system memory right now. This model needs 3 GB of system memory and 2.6 GB is available. Quit apps you aren't using, or choose a smaller model.\", 'type': 'model_error', 'param': 'model', 'code': 'memory_shortage'}}"
   }
 ]

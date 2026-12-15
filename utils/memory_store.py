@@ -1,7 +1,54 @@
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import os
+import re
 import sqlite3
 import uuid
+
+
+def generate_conversation_title(content: str) -> str:
+    """Generate a concise, subject-preserving title from the first meaningful user message."""
+    raw = " ".join((content or "").strip().split())
+    if not raw or raw.startswith("[Attached:"):
+        return "New Chat"
+
+    low = raw.lower()
+    is_image = any(w in low for w in ("image", "picture", "photo", "portrait", "illustration", "wallpaper"))
+    is_video = any(w in low for w in ("video", "animation", "short film", "clip", "movie"))
+
+    cleaned = re.sub(
+        r"^(please\s+)?(can you\s+|could you\s+|help me\s+)?"
+        r"(create|generate|make|draw|render|produce|show me|explain|debug|write|build)\s+"
+        r"(an?\s+|the\s+|my\s+)?",
+        "",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
+        r"^(photorealistic|realistic|anime|cinematic|watercolor|3d)\s+"
+        r"(image|picture|photo|photograph|illustration|video|animation)\s+(of|about|for)\s+",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
+        r"^(image|picture|photo|photograph|illustration|video|animation)\s+(of|about|for)\s+",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = cleaned.strip(" .,!?:;\"'")
+    words = [w for w in cleaned.split() if w.lower() not in ("a", "an", "the")][:4]
+    subject = " ".join(words).title() if words else raw[:32]
+
+    if is_image and "image" not in subject.lower():
+        title = f"{subject} Image Generation"
+    elif is_video and "video" not in subject.lower():
+        title = f"{subject} Video"
+    else:
+        title = subject
+
+    return title[:52].strip() or "New Chat"
 
 
 class MemoryStore:
@@ -29,10 +76,18 @@ class MemoryStore:
     def _now() -> str:
         return datetime.now(timezone.utc).isoformat()
 
+    @contextmanager
     def _connect(self):
         if self._mem_conn is not None:
-            return self._mem_conn
-        return sqlite3.connect(self.db_path)
+            with self._mem_conn:
+                yield self._mem_conn
+            return
+        conn = sqlite3.connect(self.db_path)
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_db(self):
         with self._connect() as conn:
@@ -166,7 +221,7 @@ class MemoryStore:
                 (val, self._now(), session_id),
             )
 
-    def list_sessions(self, limit: int = 40) -> list:
+    def list_sessions(self, limit: int = 100) -> list:
         with self._connect() as conn:
             rows = conn.execute(
                 """
@@ -221,7 +276,7 @@ class MemoryStore:
                     (session_id,),
                 ).fetchone()
                 if row and row[0] == "New Chat" and role == "user":
-                    clean_title = " ".join(content.strip().split())[:42] or "New Chat"
+                    clean_title = generate_conversation_title(content)
                     conn.execute(
                         "UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?",
                         (clean_title, now, session_id),

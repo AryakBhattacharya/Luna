@@ -56,6 +56,9 @@ class HomeWorkspace(QWidget):
     prompt_submitted = pyqtSignal(str)
     mic_requested = pyqtSignal()
     attach_requested = pyqtSignal()
+    plus_menu_requested = pyqtSignal(object)
+    think_toggled = pyqtSignal(bool)
+    mode_cleared = pyqtSignal()
     model_menu_requested = pyqtSignal(object)
     quick_action_requested = pyqtSignal(str)
 
@@ -114,8 +117,8 @@ class HomeWorkspace(QWidget):
         self.attach_btn = QPushButton("+")
         self.attach_btn.setObjectName("iconBtn")
         self.attach_btn.setFixedSize(30, 30)
-        self.attach_btn.setToolTip("Attach file")
-        self.attach_btn.clicked.connect(self.attach_requested.emit)
+        self.attach_btn.setToolTip("More options (attach, image, video, thinking)")
+        self.attach_btn.clicked.connect(lambda: self.plus_menu_requested.emit(self.attach_btn))
         bar.addWidget(self.attach_btn)
 
         self.model_btn = QPushButton("✦ Auto ▾")
@@ -123,10 +126,24 @@ class HomeWorkspace(QWidget):
         self.model_btn.clicked.connect(lambda: self.model_menu_requested.emit(self.model_btn))
         bar.addWidget(self.model_btn)
 
+        self.mode_pill_btn = QPushButton("")
+        self.mode_pill_btn.setObjectName("modePillBtn")
+        self.mode_pill_btn.setToolTip("Click to return to normal chat")
+        self.mode_pill_btn.hide()
+        self.mode_pill_btn.clicked.connect(self.mode_cleared.emit)
+        bar.addWidget(self.mode_pill_btn)
+
         self.attach_chip = QLabel("")
         self.attach_chip.setStyleSheet("color: #C4B5FD; font-size: 8.5pt;")
         bar.addWidget(self.attach_chip)
         bar.addStretch()
+
+        self.think_btn = QPushButton("🧠 Think")
+        self.think_btn.setObjectName("thinkPillBtn")
+        self.think_btn.setCheckable(True)
+        self.think_btn.setToolTip("Toggle detailed thinking (reasoning_effort: high)")
+        self.think_btn.clicked.connect(lambda checked: self.think_toggled.emit(checked))
+        bar.addWidget(self.think_btn)
 
         self.mic_btn = MicButton()
         self.mic_btn.setFixedSize(32, 32)

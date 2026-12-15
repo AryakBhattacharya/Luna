@@ -47,6 +47,8 @@ def build_sdxl_workflow(
     cfg: float,
     seed: int,
     batch_size: int = 1,
+    sampler_name: str = "dpmpp_2m",
+    scheduler: str = "karras",
 ) -> dict:
     return {
         "4": {
@@ -71,8 +73,8 @@ def build_sdxl_workflow(
                 "seed": seed,
                 "steps": steps,
                 "cfg": cfg,
-                "sampler_name": "dpmpp_2m",
-                "scheduler": "karras",
+                "sampler_name": sampler_name,
+                "scheduler": scheduler,
                 "denoise": 1.0,
                 "model": ["4", 0],
                 "positive": ["6", 0],
@@ -169,6 +171,8 @@ def generate_image(
     cfg: float = 6.5,
     seed: int = -1,
     batch_size: int = 1,
+    sampler_name: str = "dpmpp_2m",
+    scheduler: str = "karras",
     output_dir: str = "",
     unload_ollama: bool = True,
     free_comfy_after: bool = True,
@@ -240,6 +244,8 @@ def generate_image(
                 cfg=cfg,
                 seed=actual_seed,
                 batch_size=batch_size,
+                sampler_name=sampler_name,
+                scheduler=scheduler,
             )
 
         if on_status:

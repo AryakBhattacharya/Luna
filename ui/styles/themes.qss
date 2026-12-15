@@ -464,6 +464,60 @@ QMenu::item:selected {
     color: #F4F3FA;
 }
 
+QMenu#composerPlusMenu {
+    background-color: #1A1C26;
+    border: 1px solid #30344A;
+    border-radius: 14px;
+    padding: 6px;
+}
+
+QMenu#composerPlusMenu::separator {
+    height: 1px;
+    background: #2A2D3E;
+    margin: 4px 8px;
+}
+
+QWidget#composerMenuRow {
+    border-radius: 8px;
+    background-color: transparent;
+}
+
+QWidget#composerMenuRow:hover {
+    background-color: #272A3A;
+}
+
+QWidget#composerMenuRowActive {
+    border-radius: 8px;
+    background-color: #252040;
+}
+
+QPushButton#thinkPillBtn, QPushButton#modePillBtn {
+    background-color: #1F2335;
+    color: #A6A8BC;
+    border: 1px solid #30344A;
+    border-radius: 14px;
+    padding: 4px 11px;
+    font-size: 8.5pt;
+    font-weight: 600;
+}
+
+QPushButton#thinkPillBtn:hover, QPushButton#modePillBtn:hover {
+    background-color: #262A40;
+    color: #F4F3FA;
+}
+
+QPushButton#thinkPillBtn:checked {
+    background-color: #2A2250;
+    color: #D8B4FE;
+    border-color: #A78BFA;
+}
+
+QPushButton#modePillBtn {
+    background-color: #21304A;
+    color: #93C5FD;
+    border-color: #3B82F6;
+}
+
 /* Tabs & GroupBox */
 QTabWidget::pane {
     border: none;

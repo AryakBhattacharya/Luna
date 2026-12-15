@@ -24,6 +24,14 @@ from PyQt6.QtWidgets import (
 )
 
 from services.comfy_client import ComfyClient
+from services.generation_logger import GenerationLogEntry, GenerationLogger
+from services.prompt_intelligence import (
+    PROMPT_MODES,
+    REFERENCE_PURPOSES,
+    ReferenceImageSpec,
+    process_media_request,
+)
+from services.style_system import VIDEO_STYLES, map_image_style_to_video
 from services.video_generator import (
     VIDEO_RESOLUTIONS,
     VideoGenResult,
@@ -32,6 +40,7 @@ from services.video_generator import (
 from services.video_studio_store import VideoStudioStore
 from ui.components.audio_studio_tab import AudioStudioTab
 from ui.components.render_tab import RenderTab
+from ui.components.request_debug_dialog import RequestDebugDialog
 from ui.components.video_studio_tabs import SceneManagerTab, VideoProjectsTab
 from ui.components.voiceover_tab import VoiceoverTab
 from ui.worker import VideoGenWorker
@@ -47,7 +56,10 @@ class _QuickVideoGenPane(QWidget):
         self._settings = QSettings("Luna", "VideoGen")
         self._worker: VideoGenWorker | None = None
         self._client = ComfyClient()
+        self._gen_logger = GenerationLogger()
         self._current_video_path: str = ""
+        self._last_processed = None
+        self._last_params: dict = {}
 
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 12, 20, 12)
@@ -63,6 +75,11 @@ class _QuickVideoGenPane(QWidget):
         hdr_col.addWidget(title)
         hdr_col.addWidget(subtitle)
         hdr_row.addLayout(hdr_col, 1)
+
+        self.debug_btn = QPushButton("Debug Request")
+        self.debug_btn.setObjectName("secondaryBtn")
+        self.debug_btn.clicked.connect(lambda: RequestDebugDialog(self, media_type="video").exec())
+        hdr_row.addWidget(self.debug_btn)
 
         self.refresh_btn = QPushButton("Refresh Models")
         self.refresh_btn.setObjectName("secondaryBtn")
@@ -91,8 +108,26 @@ class _QuickVideoGenPane(QWidget):
 
         self.neg_input = QLineEdit()
         self.neg_input.setObjectName("urlInput")
-        self.neg_input.setPlaceholderText("Negative prompt (optional, e.g., static, distorted, watermark)")
+        self.neg_input.setPlaceholderText("Negative prompt (optional, merged with style negatives)")
         v_layout.addWidget(self.neg_input)
+
+        # Style & Prompt Mode row
+        style_row = QHBoxLayout()
+        style_row.setSpacing(10)
+        style_row.addWidget(QLabel("Style:"))
+        self.style_combo = QComboBox()
+        for sid, preset in VIDEO_STYLES.items():
+            self.style_combo.addItem(preset.name, sid)
+            idx = self.style_combo.count() - 1
+            self.style_combo.setItemData(idx, preset.description, Qt.ItemDataRole.ToolTipRole)
+        style_row.addWidget(self.style_combo, 1)
+
+        style_row.addWidget(QLabel("Prompt Mode:"))
+        self.mode_combo = QComboBox()
+        for m in PROMPT_MODES:
+            self.mode_combo.addItem(m, m)
+        style_row.addWidget(self.mode_combo)
+        v_layout.addLayout(style_row)
 
         # Reference Image (optional for I2V)
         img_row = QHBoxLayout()
@@ -106,6 +141,11 @@ class _QuickVideoGenPane(QWidget):
         self.ref_image_input.setPlaceholderText("Optional — leave empty for Text-to-Video")
         self.ref_image_input.setReadOnly(True)
         img_row.addWidget(self.ref_image_input, 1)
+
+        self.ref_purpose_combo = QComboBox()
+        for p in REFERENCE_PURPOSES:
+            self.ref_purpose_combo.addItem(p.title(), p)
+        img_row.addWidget(self.ref_purpose_combo)
 
         pick_img_btn = QPushButton("Choose Image")
         pick_img_btn.setObjectName("secondaryBtn")
@@ -278,8 +318,13 @@ class _QuickVideoGenPane(QWidget):
         root.addWidget(preview_card, 1)
         self.refresh_models()
 
-    def set_start_image(self, path: str):
+    def set_start_image(self, path: str, style_id: str = ""):
         self.ref_image_input.setText(path)
+        if style_id:
+            mapped = map_image_style_to_video(style_id)
+            idx = self.style_combo.findData(mapped)
+            if idx >= 0:
+                self.style_combo.setCurrentIndex(idx)
 
     def refresh_models(self):
         pipeline = self.pipeline_combo.currentData()
@@ -348,20 +393,49 @@ class _QuickVideoGenPane(QWidget):
 
         width, height = VIDEO_RESOLUTIONS[self.res_combo.currentText()]
         pipeline = self.pipeline_combo.currentData()
+        refs = []
+        ref_path = self.ref_image_input.text().strip()
+        if ref_path:
+            refs.append(
+                ReferenceImageSpec(
+                    path=ref_path,
+                    purpose=self.ref_purpose_combo.currentData() or "character",
+                )
+            )
+        processed = process_media_request(
+            prompt,
+            media_type="video",
+            explicit_style=self.style_combo.currentData() or "Cinematic 3D Animation",
+            prompt_mode=self.mode_combo.currentData() or "Direct",
+            user_negative_prompt=self.neg_input.text().strip(),
+            installed_models=[(pipeline, model_name)] if model_name else [],
+            explicit_model=model_name,
+            references=refs,
+        )
+        self._last_processed = processed
+        self._last_params = {
+            "width": width,
+            "height": height,
+            "length": self.frames_spin.value(),
+            "fps": self.fps_spin.value(),
+            "steps": self.steps_spin.value(),
+            "cfg": self.cfg_spin.value(),
+            "upscale_720p": self.upscale_chk.isChecked(),
+        }
 
         self.media_player.stop()
         self.generate_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
         self.progress_bar.setRange(0, 0)
-        self.status_label.setText("Preparing video generation...")
+        self.status_label.setText(f"Preparing video ({processed.applied_style.name})...")
         self.status_changed.emit("Generating video...")
 
         self._worker = VideoGenWorker(
-            prompt=prompt,
+            prompt=processed.processed_prompt,
             model_name=model_name,
             pipeline_type=pipeline,
-            negative_prompt=self.neg_input.text().strip(),
-            start_image_path=self.ref_image_input.text().strip(),
+            negative_prompt=processed.negative_prompt,
+            start_image_path=ref_path,
             width=width,
             height=height,
             length=self.frames_spin.value(),
@@ -396,6 +470,37 @@ class _QuickVideoGenPane(QWidget):
         self.cancel_btn.setEnabled(False)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(100 if result.success else 0)
+
+        if self._last_processed is not None:
+            p = self._last_processed
+            self._gen_logger.log_generation(
+                GenerationLogEntry(
+                    log_id="",
+                    media_type="video",
+                    original_prompt=p.original_prompt,
+                    processed_prompt=p.processed_prompt,
+                    prompt_mode=p.prompt_mode,
+                    requested_style=p.requested_style_id,
+                    applied_style=p.applied_style.id,
+                    provider="comfyui",
+                    model=result.model,
+                    pipeline=self.pipeline_combo.currentData() or "wan",
+                    negative_prompt=p.negative_prompt,
+                    seed=result.seed,
+                    parameters=self._last_params,
+                    references=[r.to_dict() for r in p.references],
+                    request_payload={
+                        "model": result.model,
+                        "prompt": p.processed_prompt,
+                        "negative_prompt": p.negative_prompt,
+                        "seed": result.seed,
+                        **self._last_params,
+                    },
+                    output_paths=result.file_paths or ([result.file_path] if result.file_path else []),
+                    status="completed" if result.success else "failed",
+                    error=result.error,
+                )
+            )
 
         if result.success and result.file_path and os.path.exists(result.file_path):
             self._current_video_path = result.file_path
@@ -479,8 +584,8 @@ class VideoGenTab(QWidget):
     def prompt_input(self):
         return self.generate_pane.prompt_input
 
-    def set_start_image(self, path: str):
-        self.generate_pane.set_start_image(path)
+    def set_start_image(self, path: str, style_id: str = ""):
+        self.generate_pane.set_start_image(path, style_id=style_id)
         self.tabs.setCurrentIndex(0)
 
     def refresh_models(self):

@@ -28,6 +28,16 @@ class LLMClient:
         )
         self.fallback_model = self.model_config.get("fallback_model", "gemini-3.8-flash")
         self._override_route = None
+        self._reasoning_effort_override = None
+
+    def set_reasoning_effort(self, effort: str | None):
+        """Override reasoning_effort (e.g. 'high' or 'none') for local Magnitude models."""
+        self._reasoning_effort_override = effort
+
+    def get_reasoning_effort(self) -> str | None:
+        if self._reasoning_effort_override is not None:
+            return self._reasoning_effort_override
+        return self._model_params(self.default_model).get("reasoning_effort")
 
     def set_active_model(self, provider: str = None, model: str = None):
         """Pin all LLM roles (conversation, tool, factual) to a single provider/model, or clear for Auto."""
@@ -100,7 +110,12 @@ class LLMClient:
 
     def _model_params(self, model_name: str) -> dict:
         defaults = {"temperature": 0.6, "max_tokens": 600, "top_p": 1.0}
-        return {**defaults, **self.model_config.get("models", {}).get(model_name, {})}
+        params = {**defaults, **self.model_config.get("models", {}).get(model_name, {})}
+        if self._reasoning_effort_override is not None and (
+            model_name.startswith("hf:") or "reasoning_effort" in params
+        ):
+            params["reasoning_effort"] = self._reasoning_effort_override
+        return params
 
     def call_model(self, provider_name: str, model_name: str, messages: list, tools: list = None):
         client = self._get_client(provider_name)
@@ -112,8 +127,10 @@ class LLMClient:
             "temperature": config["temperature"],
             "max_tokens": config["max_tokens"],
             "top_p": config["top_p"],
-            "timeout": 45,
+            "timeout": 120 if provider_name == "magnitude" else 45,
         }
+        if config.get("reasoning_effort") is not None:
+            kwargs["reasoning_effort"] = config["reasoning_effort"]
         if tools:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
@@ -133,15 +150,18 @@ class LLMClient:
             try:
                 client = self._get_client(prov)
                 config = self._model_params(mod)
-                stream = client.chat.completions.create(
-                    model=mod,
-                    messages=messages,
-                    temperature=config["temperature"],
-                    max_tokens=config["max_tokens"],
-                    top_p=config["top_p"],
-                    timeout=45,
-                    stream=True,
-                )
+                stream_kwargs = {
+                    "model": mod,
+                    "messages": messages,
+                    "temperature": config["temperature"],
+                    "max_tokens": config["max_tokens"],
+                    "top_p": config["top_p"],
+                    "timeout": 120 if prov == "magnitude" else 45,
+                    "stream": True,
+                }
+                if config.get("reasoning_effort") is not None:
+                    stream_kwargs["reasoning_effort"] = config["reasoning_effort"]
+                stream = client.chat.completions.create(**stream_kwargs)
                 for chunk in stream:
                     delta = chunk.choices[0].delta.content if chunk.choices else None
                     if delta:

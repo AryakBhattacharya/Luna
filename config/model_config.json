@@ -44,7 +44,8 @@
     "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf": {
       "temperature": 0.75,
       "max_tokens": 700,
-      "top_p": 0.95
+      "top_p": 0.95,
+      "reasoning_effort": "none"
     },
     "gemini-4-hydrogen": {
       "temperature": 0.1,

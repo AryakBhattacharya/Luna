@@ -9,13 +9,14 @@ from PyQt6.QtCore import QTimer, pyqtSignal, Qt, QSize, QSettings
 from PyQt6.QtGui import QAction, QKeySequence, QShortcut
 
 from engine.tools.timer_tool import TimerTool
-from services.media_controller import MediaController, classify_media_intent
+from services.media_controller import IntentResult, MediaController, classify_media_intent
 from services.media_job_store import ACTIVE_JOB_STATES
 from ui.controller import UIController
 from ui.components.agent_tab import AgentTab
 from ui.components.chat_bubble import ChatBubble
 from ui.components.chat_media_card import ChatMediaCard
 from ui.components.command_palette import CommandPalette
+from ui.components.composer_menu import show_composer_plus_menu
 from ui.components.download_tab import MediaDownloaderTab
 from ui.components.floating_pill import FloatingPill
 from ui.components.generation_center import GenerationCenterDialog
@@ -107,6 +108,8 @@ class MainWindow(QWidget):
         self.media_controller.job_store.recover_interrupted_jobs()
         self._active_media_project_id = ""
         self._last_generated_image_path = ""
+        self._chat_mode = "chat"
+        self._thinking_enabled = False
         self._media_workers: dict[str, MediaJobWorker] = {}
         self._media_cards: dict[str, ChatMediaCard] = {}
         self._gen_center: GenerationCenterDialog | None = None
@@ -352,8 +355,12 @@ class MainWindow(QWidget):
         self.home_ws.prompt_submitted.connect(self._send_from_home)
         self.home_ws.mic_requested.connect(self.on_mic_clicked)
         self.home_ws.attach_requested.connect(self.attach_file)
+        self.home_ws.plus_menu_requested.connect(self._open_plus_menu)
+        self.home_ws.think_toggled.connect(self._set_thinking_enabled)
+        self.home_ws.mode_cleared.connect(lambda: self._set_chat_mode("chat"))
         self.home_ws.model_menu_requested.connect(self._show_model_menu)
         self.home_ws.quick_action_requested.connect(self._handle_quick_action)
+        QShortcut(QKeySequence("Ctrl+U"), self, activated=self.attach_file)
         self.main_stack.addWidget(self.home_ws)
 
         # 1: Chat
@@ -438,8 +445,8 @@ class MainWindow(QWidget):
         self.upload_btn = QPushButton("+")
         self.upload_btn.setObjectName("iconBtn")
         self.upload_btn.setFixedSize(30, 30)
-        self.upload_btn.setToolTip("Attach file, document, or image")
-        self.upload_btn.clicked.connect(self.attach_file)
+        self.upload_btn.setToolTip("More options (attach, image, video, thinking)")
+        self.upload_btn.clicked.connect(lambda: self._open_plus_menu(self.upload_btn))
         toolbar.addWidget(self.upload_btn)
 
         self.model_selector_btn = QPushButton(self._active_model_label())
@@ -448,7 +455,21 @@ class MainWindow(QWidget):
         self.model_selector_btn.clicked.connect(lambda: self._show_model_menu(self.model_selector_btn))
         toolbar.addWidget(self.model_selector_btn)
 
+        self.mode_pill_btn = QPushButton("")
+        self.mode_pill_btn.setObjectName("modePillBtn")
+        self.mode_pill_btn.setToolTip("Click to return to normal chat")
+        self.mode_pill_btn.hide()
+        self.mode_pill_btn.clicked.connect(lambda: self._set_chat_mode("chat"))
+        toolbar.addWidget(self.mode_pill_btn)
+
         toolbar.addStretch()
+
+        self.think_btn = QPushButton("🧠 Think")
+        self.think_btn.setObjectName("thinkPillBtn")
+        self.think_btn.setCheckable(True)
+        self.think_btn.setToolTip("Toggle detailed thinking (reasoning_effort: high)")
+        self.think_btn.clicked.connect(self._set_thinking_enabled)
+        toolbar.addWidget(self.think_btn)
 
         self.mic_btn = MicButton()
         self.mic_btn.setFixedSize(32, 32)
@@ -944,9 +965,14 @@ class MainWindow(QWidget):
             self.chat_model_top_btn.setText(lbl)
             self.home_ws.model_btn.setText(lbl)
             self._clear_chat_bubbles()
+            self._media_cards.clear()
             for msg in msgs:
                 self.add_message(msg["content"], msg["role"] == "user")
-            self.center_stack.setCurrentIndex(1 if msgs else 0)
+            session_jobs = list(reversed(self.media_controller.job_store.list_jobs(limit=50, session_id=sid)))
+            for job in session_jobs:
+                self._insert_media_card(job)
+            self.center_stack.setCurrentIndex(1 if (msgs or session_jobs) else 0)
+            self.refresh_history_sidebar()
             self._set_status("Idle")
 
     def _on_tree_context_menu(self, pos):
@@ -977,10 +1003,20 @@ class MainWindow(QWidget):
     def _delete_session_by_id(self, sid: str):
         if not sid:
             return
+        reply = QMessageBox.question(
+            self,
+            "Delete Conversation",
+            "Delete this conversation from history? Generated media files on disk will be kept.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
         was_current = (sid == self.controller.manager.current_session_id)
         self.controller.delete_session(sid)
         if was_current:
             self._clear_chat_bubbles()
+            self._media_cards.clear()
             self.center_stack.setCurrentIndex(0)
         self.refresh_history_sidebar()
 
@@ -1049,7 +1085,8 @@ class MainWindow(QWidget):
         self._set_status("Idle" if not self._cancelled else "Stopped")
 
     def _send_image_to_video(self, image_path: str):
-        self.video_gen_tab.set_start_image(image_path)
+        style_id = self.image_gen_tab.style_combo.currentData() or ""
+        self.video_gen_tab.set_start_image(image_path, style_id=style_id)
         self.navigate_to("tools")
         self.tools_ws.open_tool("video_gen")
 
@@ -1057,6 +1094,7 @@ class MainWindow(QWidget):
         self.navigate_to("chat")
         self.controller.new_chat()
         self._clear_chat_bubbles()
+        self._media_cards.clear()
         self.welcome_label.setText(self._welcome_text())
         self.center_stack.setCurrentIndex(0)
         self._update_project_pill()
@@ -1257,6 +1295,12 @@ class MainWindow(QWidget):
         self.inspector_attach_lbl.setText("Attachments: None")
 
         if text and attachment is None:
+            if self._chat_mode in ("image", "video"):
+                forced_intent = "image_gen" if self._chat_mode == "image" else "video_gen"
+                self._start_conversational_media_job(
+                    IntentResult(intent=forced_intent, prompt=text)
+                )
+                return
             intent_res = classify_media_intent(
                 text,
                 active_project_id=self._active_media_project_id,
@@ -1274,6 +1318,7 @@ class MainWindow(QWidget):
         self._set_status("Thinking...")
         self.runs_ws.start_run(display_text[:60])
         self.show_typing()
+        self.refresh_history_sidebar()
 
         self.worker = Worker(self.controller, text or "Analyze this file.", attachment_path=attachment)
         self.worker.step_updated.connect(self._on_step_updated)
@@ -1442,8 +1487,54 @@ class MainWindow(QWidget):
     # ------------------------
     # Conversational Media Generation & Job Center
     # ------------------------
+    def _open_plus_menu(self, anchor_btn=None):
+        anchor = anchor_btn or self.upload_btn
+        show_composer_plus_menu(
+            anchor,
+            active_mode=self._chat_mode,
+            thinking_enabled=self._thinking_enabled,
+            on_attach=self.attach_file,
+            on_select_mode=lambda m: self._set_chat_mode("chat" if self._chat_mode == m else m),
+            on_toggle_thinking=lambda: self._set_thinking_enabled(not self._thinking_enabled),
+            on_open_tab=self._open_studio_tab,
+            on_open_project=self._show_project_menu,
+        )
+
+    def _set_chat_mode(self, mode: str):
+        self._chat_mode = mode if mode in ("image", "video") else "chat"
+        pill_map = {
+            "image": ("🖼 Image  ✕", "Describe the image you want to create..."),
+            "video": ("🎬 Video  ✕", "Describe the video you want to generate..."),
+            "chat": ("", "Ask Luna anything..."),
+        }
+        label, placeholder = pill_map[self._chat_mode]
+        for btn in (self.mode_pill_btn, self.home_ws.mode_pill_btn):
+            if label:
+                btn.setText(label)
+                btn.show()
+            else:
+                btn.hide()
+        self.input.setPlaceholderText(placeholder)
+        self.home_ws.home_input.setPlaceholderText(placeholder)
+
+    def _set_thinking_enabled(self, enabled: bool):
+        self._thinking_enabled = bool(enabled)
+        effort = "high" if self._thinking_enabled else "none"
+        self.controller.manager.llm.set_reasoning_effort(effort)
+        for btn in (self.think_btn, self.home_ws.think_btn):
+            btn.blockSignals(True)
+            btn.setChecked(self._thinking_enabled)
+            btn.blockSignals(False)
+        self._set_status("Thinking: High" if self._thinking_enabled else "Thinking: Off")
+
+    def _open_studio_tab(self, tool_key: str):
+        self.navigate_to("tools")
+        self.tools_ws.open_tool(tool_key)
+
     def _start_conversational_media_job(self, intent_res):
         sid = self.controller.manager.current_session_id or ""
+        if sid:
+            self.controller.manager.memory_store.add_message("user", intent_res.prompt, session_id=sid)
         job = self.media_controller.create_chat_job(
             intent_res,
             session_id=sid,
@@ -1455,8 +1546,12 @@ class MainWindow(QWidget):
             "video_gen": "I'm organizing the scenes, narration, and video clips in the background. You can keep chatting while it produces.",
             "video_refine": "Got it — I'm updating the active video project in the background without starting over.",
         }
-        self.add_message(ack_map.get(intent_res.intent, "Starting media generation in the background."), False)
+        ack_text = ack_map.get(intent_res.intent, "Starting media generation in the background.")
+        if sid:
+            self.controller.manager.memory_store.add_message("assistant", ack_text, session_id=sid)
+        self.add_message(ack_text, False)
         self._insert_media_card(job)
+        self.refresh_history_sidebar()
         self._launch_media_worker(job.job_id)
 
     def _insert_media_card(self, job):
@@ -1480,9 +1575,11 @@ class MainWindow(QWidget):
         worker.start()
 
     def _on_media_job_updated(self, job):
-        card = self._media_cards.get(job.job_id)
-        if card:
-            card.update_job(job)
+        cur_sid = self.controller.manager.current_session_id or ""
+        if not job.session_id or job.session_id == cur_sid:
+            card = self._media_cards.get(job.job_id)
+            if card:
+                card.update_job(job)
         if job.project_id:
             self._active_media_project_id = job.project_id
         self._refresh_jobs_badge()
@@ -1500,7 +1597,18 @@ class MainWindow(QWidget):
                     self.video_gen_tab._sync_project_views()
             if job.output_files and job.job_type in ("image_gen", "image_edit"):
                 self._last_generated_image_path = job.output_files[0]
-            self._set_status("Media Ready")
+            rep = (job.plan or {}).get("fidelity_report") or {}
+            if rep.get("overall_prompt_fidelity") == "FAIL":
+                cur_sid = self.controller.manager.current_session_id or ""
+                if not job.session_id or job.session_id == cur_sid:
+                    fails = ", ".join(rep.get("critical_failures") or []) or rep.get("explanation", "")
+                    self.add_message(
+                        f"Prompt fidelity warning: {fails}. Click Regenerate or refine the prompt to adjust.",
+                        False,
+                    )
+                self._set_status("Media Ready (Fidelity Warning)")
+            else:
+                self._set_status("Media Ready")
         elif job.stage == "FAILED":
             self._set_status("Media Job Failed")
 
