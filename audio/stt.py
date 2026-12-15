@@ -115,6 +115,7 @@ class SpeechToText:
         silence_duration: float = 0.9,
         energy_threshold: Optional[float] = None,
         on_partial: Optional[Callable[[str], None]] = None,
+        on_audio_frame: Optional[Callable[[np.ndarray, int], None]] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> str:
         """
@@ -161,6 +162,11 @@ class SpeechToText:
                         return ""
                     data, _ = stream.read(block_samples)
                     mono = np.squeeze(data).copy()
+                    if on_audio_frame is not None:
+                        try:
+                            on_audio_frame(mono, fs)
+                        except Exception:
+                            pass
                     is_speech, vad_state = self._is_speech_frame(mono, vad_state)
 
                     if is_speech:

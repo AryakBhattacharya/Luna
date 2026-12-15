@@ -302,10 +302,18 @@ class TextToSpeech:
                     except OSError:
                         pass
 
-    def _play_pcm_interruptible(self, audio: np.ndarray, sample_rate: int) -> bool:
+    def _play_pcm_interruptible(
+        self,
+        audio: np.ndarray,
+        sample_rate: int,
+        on_audio_frame=None,
+    ) -> bool:
         sd.play(audio, samplerate=sample_rate)
-        duration = len(audio) / float(max(1, sample_rate))
-        deadline = time.monotonic() + duration + 0.25
+        total_samples = len(audio)
+        duration = total_samples / float(max(1, sample_rate))
+        start_t = time.monotonic()
+        deadline = start_t + duration + 0.25
+        hop = max(256, int(sample_rate * 0.03))
         while time.monotonic() < deadline:
             if self._stop_event.is_set():
                 try:
@@ -313,6 +321,15 @@ class TextToSpeech:
                 except Exception:
                     pass
                 return False
+            if on_audio_frame is not None:
+                elapsed = time.monotonic() - start_t
+                idx = min(total_samples, int(elapsed * sample_rate))
+                chunk = audio[idx:min(total_samples, idx + hop)]
+                if len(chunk) > 0:
+                    try:
+                        on_audio_frame(chunk, sample_rate)
+                    except Exception:
+                        pass
             stream = sd.get_stream()
             if stream is not None and not stream.active:
                 break
@@ -369,7 +386,7 @@ class TextToSpeech:
             # Keep selected or restore? Audition leaves preview non-blocking; caller decides default.
             _ = prev
 
-    def create_session(self):
+    def create_session(self, on_audio_frame=None):
         self._stop_event.clear()
         text_q: queue.Queue = queue.Queue()
         audio_q: queue.Queue = queue.Queue(maxsize=4)
@@ -409,7 +426,7 @@ class TextToSpeech:
                 completed = True
                 if pcm is not None:
                     audio, sr = pcm
-                    completed = tts_ref._play_pcm_interruptible(audio, sr)
+                    completed = tts_ref._play_pcm_interruptible(audio, sr, on_audio_frame=on_audio_frame)
                 else:
                     with tts_ref._tts_lock:
                         if not tts_ref._stop_event.is_set():

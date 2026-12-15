@@ -18,7 +18,11 @@ from ui.components.chat_media_card import ChatMediaCard
 from ui.components.command_palette import CommandPalette
 from ui.components.composer_menu import show_composer_plus_menu
 from ui.components.download_tab import MediaDownloaderTab
+from ui.components.evolution_dashboard import EvolutionDashboardWorkspace
 from ui.components.floating_pill import FloatingPill
+from ui.components.voice_orb import OrbState
+from ui.components.voice_stage import VoiceStageWorkspace
+from engine.evolution_dashboard_service import EvolutionDashboardService
 from ui.components.generation_center import GenerationCenterDialog
 from ui.components.image_gen_tab import ImageGenTab
 from ui.components.luna_logo import LunaLogoWidget, create_luna_icon
@@ -82,6 +86,8 @@ class MainWindow(QWidget):
     NAV_ITEMS = [
         ("home", "⌂", "Home"),
         ("chat", "💬", "Chat"),
+        ("voice", "🎙", "Voice Stage"),
+        ("evolution", "🧬", "Evolution"),
         ("agents", "🤖", "Agents"),
         ("workflows", "⚡", "Workflows"),
         ("knowledge", "📚", "Knowledge"),
@@ -491,6 +497,25 @@ class MainWindow(QWidget):
         chat_pane_layout.addWidget(composer)
         self.main_stack.addWidget(chat_pane)
 
+        # 2: Voice Stage
+        self.voice_stage_ws = VoiceStageWorkspace(
+            audio_analyzer=self.controller.audio_analyzer,
+            parent=self,
+        )
+        self.voice_stage_ws.set_voice_profile_name(
+            self.controller.get_voice_settings()[0].replace("profile:", "")
+        )
+        self.voice_stage_ws.talk_requested.connect(self._on_voice_stage_talk)
+        self.voice_stage_ws.stop_requested.connect(self.cancel_processing)
+        self.voice_stage_ws.mute_toggled.connect(self._on_voice_mute_toggled)
+        self.voice_stage_ws.settings_requested.connect(lambda: self.open_settings(initial_tab=0))
+        self.main_stack.addWidget(self.voice_stage_ws)
+
+        # 3: Evolution Dashboard
+        self.evolution_service = EvolutionDashboardService(self.controller.manager)
+        self.evolution_ws = EvolutionDashboardWorkspace(self.evolution_service, parent=self)
+        self.main_stack.addWidget(self.evolution_ws)
+
         # 2: Agents
         self.agent_tab = AgentTab(self.controller, self._on_approval_requested, self)
         self.agent_tab.status_changed.connect(self._set_status)
@@ -559,10 +584,14 @@ class MainWindow(QWidget):
         btn.setChecked(True)
         self.breadcrumb_lbl.setText(label)
         self._settings_store.setValue("last_workspace", key)
+        if hasattr(self, "voice_stage_ws"):
+            self.voice_stage_ws.set_stage_active(key == "voice")
         if key == "knowledge":
             self.knowledge_ws.refresh()
         elif key == "home":
             self.home_ws.update_greeting(self._profile_name())
+        elif key == "evolution":
+            self.evolution_ws.refresh()
 
     def _toggle_sidebar(self):
         vis = not self.sidebar.isVisible()
@@ -617,6 +646,8 @@ class MainWindow(QWidget):
         actions = [
             ("nav:home", "Go to Home / Dashboard", "Workspace"),
             ("nav:chat", "Go to Chat", "Workspace"),
+            ("nav:voice", "Go to Voice Stage", "Workspace"),
+            ("nav:evolution", "Go to Evolution Profile", "Workspace"),
             ("nav:agents", "Go to AI Agents", "Workspace"),
             ("nav:workflows", "Go to Workflows", "Workspace"),
             ("nav:knowledge", "Go to Knowledge Base", "Workspace"),
@@ -1131,6 +1162,10 @@ class MainWindow(QWidget):
                 vals["device"],
                 vals["conversation_model"],
             )
+            if hasattr(self, "voice_stage_ws"):
+                self.voice_stage_ws.set_voice_profile_name(
+                    self.controller.get_voice_settings()[0].replace("profile:", "")
+                )
             self._refresh_profile_ui()
             lbl = self._active_model_label()
             self.model_selector_btn.setText(lbl)
@@ -1249,6 +1284,8 @@ class MainWindow(QWidget):
         self._set_processing(False)
         self.pill.hide()
         self._set_status("Stopped")
+        if hasattr(self, "voice_stage_ws"):
+            self.voice_stage_ws.set_orb_state(OrbState.IDLE, "Idle")
 
     def _on_step_updated(self, msg: str):
         if self._cancelled:
@@ -1342,6 +1379,9 @@ class MainWindow(QWidget):
         self.mic_btn.setEnabled(False)
         self._set_status("Listening...")
         self._stream_bubble = None
+        if hasattr(self, "voice_stage_ws"):
+            self.voice_stage_ws.set_orb_state(OrbState.LISTENING, "Listening")
+            self.voice_stage_ws.set_luna_caption("Listening...")
         if self._active_voice_conversation and self._in_tray_mode():
             self.pill.show_pill("Listening...", "#A78BFA")
 
@@ -1363,20 +1403,40 @@ class MainWindow(QWidget):
         self.voice_worker.finished.connect(self.on_voice_response)
         self.voice_worker.start()
 
+    def _on_voice_stage_talk(self):
+        if self._active_voice_conversation:
+            return
+        self._active_voice_conversation = True
+        self._silence_streak = 0
+        self.handle_voice()
+
+    def _on_voice_mute_toggled(self, enabled: bool):
+        self.controller.voice_output_enabled = bool(enabled) if hasattr(self.controller, "voice_output_enabled") else True
+        if not enabled:
+            self.controller.stop_speaking()
+
     def _on_voice_partial(self, partial: str):
         if self._cancelled:
             return
         snippet = (partial or "").strip()
         if snippet:
             self._set_status(f"Transcribing: {snippet[:48]}")
+            if hasattr(self, "voice_stage_ws"):
+                self.voice_stage_ws.set_orb_state(OrbState.TRANSCRIBING, "Transcribing")
+                self.voice_stage_ws.set_user_caption(snippet)
 
     def _on_voice_barge_in(self):
         self._set_status("Interrupted")
+        if hasattr(self, "voice_stage_ws"):
+            self.voice_stage_ws.set_orb_state(OrbState.INTERRUPTED, "Interrupted")
         if self._active_voice_conversation and self._in_tray_mode():
             self.pill.show_pill("Interrupted — Listening...", "#F59E0B")
 
     def _on_voice_speaking_started(self):
         self._set_status("Speaking")
+        if hasattr(self, "voice_stage_ws"):
+            self.voice_stage_ws.set_orb_state(OrbState.SPEAKING, "Speaking")
+            self.voice_stage_ws.set_luna_caption("")
         if self._active_voice_conversation and self._in_tray_mode():
             self.pill.show_pill("Speaking...", "#4ADE80")
 
@@ -1400,6 +1460,10 @@ class MainWindow(QWidget):
             return
         self.add_message(text, True)
         self._set_status("Thinking & Speaking...")
+        if hasattr(self, "voice_stage_ws"):
+            self.voice_stage_ws.set_orb_state(OrbState.THINKING, "Thinking")
+            self.voice_stage_ws.set_user_caption(text)
+            self.voice_stage_ws.set_luna_caption("")
         self._stream_bubble = ChatBubble("", False)
         self.chat_layout.insertWidget(self.chat_layout.count() - 1, self._stream_bubble)
         self.chat_container.adjustSize()
@@ -1409,6 +1473,8 @@ class MainWindow(QWidget):
         if self._cancelled or self._stream_bubble is None:
             return
         self._stream_bubble.label.setText(self._stream_bubble.label.text() + delta)
+        if hasattr(self, "voice_stage_ws"):
+            self.voice_stage_ws.append_luna_caption(delta)
         self.chat_container.adjustSize()
         self.scroll_to_bottom()
 
@@ -1462,6 +1528,8 @@ class MainWindow(QWidget):
         if self._in_tray_mode():
             self.wake_worker.resume()
         self._set_status("Idle")
+        if hasattr(self, "voice_stage_ws"):
+            self.voice_stage_ws.set_orb_state(OrbState.IDLE, "Idle")
 
     # ------------------------
     # RESPONSE & MESSAGE HANDLERS

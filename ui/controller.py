@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import re
 
+from audio.audio_telemetry import AudioAnalyzer
 from engine.conversation_manager import ConversationManager
 from utils.paths import app_data_path, get_config_path, resource_path
 
@@ -15,10 +16,12 @@ class UIController:
         self.manager = ConversationManager()
         self._stt = None
         self._tts = None
+        self.audio_analyzer = AudioAnalyzer(smoothing=0.35)
         self._active_tts_session = None
         self._interrupted_speech = ""
         self.barge_in_enabled = True
         self.continuous_listening_enabled = False
+        self.voice_output_enabled = True
 
     def _ensure_voice(self):
         if self._stt is None:
@@ -173,6 +176,7 @@ class UIController:
         text = self._stt.listen(
             duration=12.0,
             on_partial=on_partial,
+            on_audio_frame=self.audio_analyzer.push_chunk,
             cancel_check=cancel_check,
         )
         if not text:
@@ -193,7 +197,7 @@ class UIController:
         if on_state:
             on_state("Thinking")
 
-        tts_session = self._tts.create_session()
+        tts_session = self._tts.create_session(on_audio_frame=self.audio_analyzer.push_chunk)
         self._active_tts_session = tts_session
         barge_stop = threading.Event()
         barge_hit = threading.Event()
@@ -212,7 +216,7 @@ class UIController:
 
         def _flush_sentence(sentence_or_seg):
             nonlocal spoke_any
-            if barge_hit.is_set() or (cancel_check and cancel_check()):
+            if not self.voice_output_enabled or barge_hit.is_set() or (cancel_check and cancel_check()):
                 return
             if isinstance(sentence_or_seg, str):
                 s = sentence_or_seg.strip()
