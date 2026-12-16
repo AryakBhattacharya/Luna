@@ -306,9 +306,13 @@ class DeepLayer:
 
         if voice_mode:
             sections.append(
-                "Voice Delivery Note:\n"
-                "- Reply in 1-4 natural spoken sentences unless the user asks for detail.\n"
-                "- Avoid markdown bullet lists, URLs, or code blocks when speaking aloud."
+                "Voice Delivery Note (CRITICAL — Speak like a real human companion, NOT an AI):\n"
+                "- Talk aloud in 1-4 natural, unscripted-sounding sentences.\n"
+                "- Use contractions (I'm, don't, that's, you're), natural reactions ('Wait—', 'Honestly,', 'Oh, nice.', 'Hmm...'), "
+                "and varied sentence rhythm with dashes or ellipses for natural breath pauses.\n"
+                "- NEVER use stiff AI filler ('How can I help?', 'That's a great question', 'I understand', 'Let me know if you need anything').\n"
+                "- Shift emotions naturally across sentences with tags like [casual:curious], [casual:amused], [warm:caring], [serious:skeptical].\n"
+                "- Avoid markdown bullet lists, URLs, or code blocks."
             )
         else:
             sections.append(

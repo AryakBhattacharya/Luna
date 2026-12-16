@@ -6092,5 +6092,295 @@
   {
     "interaction_type": "llm_fatal",
     "error": "Error code: 409 - {'error': {'message': \"Not enough system memory right now. This model needs 3 GB of system memory and 2.6 GB is available. Quit apps you aren't using, or choose a smaller model.\", 'type': 'model_error', 'param': 'model', 'code': 'memory_shortage'}}"
+  },
+  {
+    "timestamp": "2026-12-16T05:40:12.018192",
+    "interaction_type": "conversation",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": false,
+    "directive_strength": "none",
+    "action_completed": false,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": false,
+    "insight_acknowledged": false,
+    "misjudgment_occurred": false
+  },
+  {
+    "interaction_type": "tool_router_error",
+    "provider": "gemini",
+    "model": "gemini-3.8-flash",
+    "error": "Error code: 503 - [{'error': {'code': 503, 'message': 'This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.', 'status': 'UNAVAILABLE'}}]"
+  },
+  {
+    "interaction_type": "tool_router_error",
+    "provider": "gemini",
+    "model": "gemini-3.8-flash",
+    "error": "Error code: 503 - [{'error': {'code': 503, 'message': 'This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.', 'status': 'UNAVAILABLE'}}]"
+  },
+  {
+    "interaction_type": "llm_stream_error",
+    "provider": "magnitude",
+    "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf",
+    "error": "Error code: 409 - {'error': {'message': \"Not enough system memory right now. This model needs 3 GB of system memory and 2.5 GB is available. Quit apps you aren't using, or choose a smaller model.\", 'type': 'model_error', 'param': 'model', 'code': 'memory_shortage'}}"
+  },
+  {
+    "interaction_type": "llm_stream_error",
+    "provider": "magnitude",
+    "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf",
+    "error": "Error code: 409 - {'error': {'message': \"Not enough system memory right now. This model needs 3 GB of system memory and 2.4 GB is available. Quit apps you aren't using, or choose a smaller model.\", 'type': 'model_error', 'param': 'model', 'code': 'memory_shortage'}}"
+  },
+  {
+    "interaction_type": "llm_stream_error",
+    "provider": "gemini",
+    "model": "gemini-3.8-flash",
+    "error": "Error code: 503 - [{'error': {'code': 503, 'message': 'This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.', 'status': 'UNAVAILABLE'}}]"
+  },
+  {
+    "timestamp": "2026-12-16T06:19:42.545707",
+    "interaction_type": "conversation",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": false,
+    "directive_strength": "none",
+    "action_completed": false,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": false,
+    "insight_acknowledged": false,
+    "misjudgment_occurred": false
+  },
+  {
+    "interaction_type": "llm_stream_error",
+    "provider": "magnitude",
+    "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf",
+    "error": "Error code: 409 - {'error': {'message': \"Not enough system memory right now. This model needs 3 GB of system memory and 2.7 GB is available. Quit apps you aren't using, or choose a smaller model.\", 'type': 'model_error', 'param': 'model', 'code': 'memory_shortage'}}"
+  },
+  {
+    "interaction_type": "llm_stream_error",
+    "provider": "gemini",
+    "model": "gemini-3.8-flash",
+    "error": "Request timed out."
+  },
+  {
+    "timestamp": "2026-12-16T06:20:48.787937",
+    "interaction_type": "conversation",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": false,
+    "directive_strength": "none",
+    "action_completed": false,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": false,
+    "insight_acknowledged": false,
+    "misjudgment_occurred": false
+  },
+  {
+    "interaction_type": "llm_stream_error",
+    "provider": "gemini",
+    "model": "gemini-3.8-flash",
+    "error": "Error code: 429 - [{'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://aistudio.google.com/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-3.8-flash, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 1h38m44.77595947s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'model': 'gemini-3.8-flash', 'location': 'global'}, 'quotaValue': '20'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '5924s'}]}}]"
+  },
+  {
+    "timestamp": "2026-12-16T06:20:55.544379",
+    "interaction_type": "conversation",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": false,
+    "directive_strength": "none",
+    "action_completed": false,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": false,
+    "insight_acknowledged": false,
+    "misjudgment_occurred": false
+  },
+  {
+    "interaction_type": "llm_stream_error",
+    "provider": "magnitude",
+    "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf",
+    "error": "Error code: 409 - {'error': {'message': \"Not enough system memory right now. This model needs 3 GB of system memory and 2 GB is available. Quit apps you aren't using, or choose a smaller model.\", 'type': 'model_error', 'param': 'model', 'code': 'memory_shortage'}}"
+  },
+  {
+    "interaction_type": "llm_error",
+    "provider": "gemini",
+    "model": "gemini-3.8-flash",
+    "error": "Request timed out."
+  },
+  {
+    "interaction_type": "llm_fallback",
+    "provider": "magnitude",
+    "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf"
+  },
+  {
+    "interaction_type": "llm_fatal",
+    "error": "Error code: 409 - {'error': {'message': \"Not enough system memory right now. This model needs 3 GB of system memory and 1.8 GB is available. Quit apps you aren't using, or choose a smaller model.\", 'type': 'model_error', 'param': 'model', 'code': 'memory_shortage'}}"
+  },
+  {
+    "interaction_type": "llm_error",
+    "provider": "gemini",
+    "model": "gemini-3.8-flash",
+    "error": "Request timed out."
+  },
+  {
+    "interaction_type": "llm_fallback",
+    "provider": "magnitude",
+    "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf"
+  },
+  {
+    "interaction_type": "llm_error",
+    "provider": "gemini",
+    "model": "gemini-3.8-flash",
+    "error": "Error code: 429 - [{'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://aistudio.google.com/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-3.8-flash, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 1h37m58.010516674s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'location': 'global', 'model': 'gemini-3.8-flash'}, 'quotaValue': '20'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '5878s'}]}}]"
+  },
+  {
+    "interaction_type": "llm_fallback",
+    "provider": "magnitude",
+    "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf"
+  },
+  {
+    "interaction_type": "llm_fatal",
+    "error": "Error code: 409 - {'error': {'message': \"Not enough system memory right now. This model needs 3 GB of system memory and 1.4 GB is available. Quit apps you aren't using, or choose a smaller model.\", 'type': 'model_error', 'param': 'model', 'code': 'memory_shortage'}}"
+  },
+  {
+    "interaction_type": "llm_fatal",
+    "error": "Error code: 409 - {'error': {'message': \"Not enough system memory right now. This model needs 3 GB of system memory and 1.8 GB is available. Quit apps you aren't using, or choose a smaller model.\", 'type': 'model_error', 'param': 'model', 'code': 'memory_shortage'}}"
+  },
+  {
+    "interaction_type": "llm_stream_error",
+    "provider": "gemini",
+    "model": "gemini-3.8-flash",
+    "error": "Error code: 429 - [{'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://aistudio.google.com/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-3.8-flash, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 1h37m41.722512667s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'model': 'gemini-3.8-flash', 'location': 'global'}, 'quotaValue': '20'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '5861s'}]}}]"
+  },
+  {
+    "timestamp": "2026-12-16T06:21:58.603292",
+    "interaction_type": "conversation",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": false,
+    "directive_strength": "none",
+    "action_completed": false,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": false,
+    "insight_acknowledged": false,
+    "misjudgment_occurred": false
+  },
+  {
+    "interaction_type": "llm_error",
+    "provider": "gemini",
+    "model": "gemini-3.8-flash",
+    "error": "Error code: 429 - [{'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://aistudio.google.com/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-3.8-flash, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 1h37m39.709224082s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'location': 'global', 'model': 'gemini-3.8-flash'}, 'quotaValue': '20'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '5859s'}]}}]"
+  },
+  {
+    "interaction_type": "llm_fallback",
+    "provider": "magnitude",
+    "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf"
+  },
+  {
+    "timestamp": "2026-12-16T06:28:09.679070",
+    "interaction_type": "conversation",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": false,
+    "directive_strength": "none",
+    "action_completed": false,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": false,
+    "insight_acknowledged": false,
+    "misjudgment_occurred": false
+  },
+  {
+    "interaction_type": "llm_error",
+    "provider": "gemini",
+    "model": "gemini-3.8-flash",
+    "error": "Error code: 429 - [{'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://aistudio.google.com/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-3.8-flash, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 1h31m28.019251731s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'location': 'global', 'model': 'gemini-3.8-flash'}, 'quotaValue': '20'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '5488s'}]}}]"
+  },
+  {
+    "interaction_type": "llm_fallback",
+    "provider": "magnitude",
+    "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf"
+  },
+  {
+    "timestamp": "2026-12-16T06:29:29.722155",
+    "interaction_type": "conversation",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": true,
+    "directive_strength": "soft",
+    "action_completed": false,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": false,
+    "insight_acknowledged": false,
+    "misjudgment_occurred": false
+  },
+  {
+    "interaction_type": "llm_error",
+    "provider": "gemini",
+    "model": "gemini-3.8-flash",
+    "error": "Error code: 429 - [{'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://aistudio.google.com/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-3.8-flash, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 1h30m8.322428667s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'model': 'gemini-3.8-flash', 'location': 'global'}, 'quotaValue': '20'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '5408s'}]}}]"
+  },
+  {
+    "interaction_type": "llm_fallback",
+    "provider": "magnitude",
+    "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf"
+  },
+  {
+    "timestamp": "2026-12-16T06:30:48.207119",
+    "interaction_type": "conversation",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": false,
+    "directive_strength": "none",
+    "action_completed": false,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": false,
+    "insight_acknowledged": false,
+    "misjudgment_occurred": false
+  },
+  {
+    "interaction_type": "llm_error",
+    "provider": "gemini",
+    "model": "gemini-3.8-flash",
+    "error": "Error code: 429 - [{'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://aistudio.google.com/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-3.8-flash, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 1h28m49.693003781s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'location': 'global', 'model': 'gemini-3.8-flash'}, 'quotaValue': '20'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '5329s'}]}}]"
+  },
+  {
+    "interaction_type": "llm_fallback",
+    "provider": "magnitude",
+    "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf"
+  },
+  {
+    "interaction_type": "tool_router_error",
+    "provider": "gemini",
+    "model": "gemini-3.8-flash",
+    "error": "Error code: 429 - [{'error': {'code': 429, 'message': 'You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://aistudio.google.com/rate-limit. \\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-3.8-flash, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.\\nPlease retry in 1h13m7.261731465s.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': 'type.googleapis.com/google.rpc.Help', 'links': [{'description': 'Learn more about Gemini API quotas', 'url': 'https://aistudio.google.com/docs/rate-limits'}]}, {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{'description': 'Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.', 'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests', 'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier', 'quotaDimensions': {'model': 'gemini-3.8-flash', 'location': 'global'}, 'quotaValue': '20'}]}, {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '4387s'}]}}]"
+  },
+  {
+    "timestamp": "2026-12-16T06:47:02.977550",
+    "interaction_type": "conversation",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": false,
+    "directive_strength": "none",
+    "action_completed": false,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": false,
+    "insight_acknowledged": false,
+    "misjudgment_occurred": false
   }
 ]

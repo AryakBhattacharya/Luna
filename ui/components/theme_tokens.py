@@ -51,10 +51,16 @@ def get_active_theme_tokens() -> ThemeTokens:
         text_secondary = pal.color(QPalette.ColorRole.PlaceholderText)
         border = bg.darker(118)
 
+    # Preserve Luna's Lunar Violet primary accent; ignore Windows system blue (#0078d4/#0078d7)
     hl = pal.color(QPalette.ColorRole.Highlight)
-    primary = hl if (app is not None and hl.isValid() and hl.name().lower() != "#0078d7") else QColor("#A78BFA")
-    accent = primary.lighter(118)
-    glow = primary.lighter(132)
+    sys_blues = {"#0078d7", "#0078d4", "#0066cc", "#3399ff"}
+    primary = (
+        hl
+        if (app is not None and hl.isValid() and hl.name().lower() not in sys_blues)
+        else QColor("#A78BFA")
+    )
+    accent = QColor("#C4B5FD") if primary.name().lower() == "#a78bfa" else primary.lighter(118)
+    glow = QColor("#D8B4FE") if primary.name().lower() == "#a78bfa" else primary.lighter(132)
 
     return ThemeTokens(
         bg=bg,

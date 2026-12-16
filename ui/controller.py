@@ -160,6 +160,7 @@ class UIController:
         on_user_text=None,
         on_partial=None,
         on_chunk=None,
+        on_playback_caption=None,
         on_speaking=None,
         on_barge_in=None,
         on_state=None,
@@ -197,7 +198,10 @@ class UIController:
         if on_state:
             on_state("Thinking")
 
-        tts_session = self._tts.create_session(on_audio_frame=self.audio_analyzer.push_chunk)
+        tts_session = self._tts.create_session(
+            on_audio_frame=self.audio_analyzer.push_chunk,
+            on_playback_caption=on_playback_caption,
+        )
         self._active_tts_session = tts_session
         barge_stop = threading.Event()
         barge_hit = threading.Event()
@@ -236,11 +240,6 @@ class UIController:
         def _on_surface_ack(seg):
             _flush_sentence(seg)
 
-        def _on_segment(seg):
-            nonlocal pushed_structured_segments
-            pushed_structured_segments = True
-            _flush_sentence(seg)
-
         def _on_chunk(delta: str):
             if barge_hit.is_set():
                 return
@@ -251,9 +250,8 @@ class UIController:
             parts = re.split(r"(?<=[.!?])\s+", joined)
             if len(parts) > 1:
                 for complete in parts[:-1]:
-                    # Strip any [register:emotion] tags for raw fallback buffer
                     clean = re.sub(r"\[[a-zA-Z_]+(?::[a-zA-Z_]+)?\]\s*", "", complete).strip()
-                    if clean and not pushed_structured_segments:
+                    if clean:
                         _flush_sentence(clean)
                 sentence_buf.clear()
                 sentence_buf.append(parts[-1])
@@ -272,9 +270,8 @@ class UIController:
             cancel_check=_combined_cancel,
             interrupted_speech=interrupted_ctx,
             on_surface_ack=_on_surface_ack,
-            on_segment=_on_segment,
         )
-        if sentence_buf and not pushed_structured_segments and not _combined_cancel():
+        if sentence_buf and not _combined_cancel():
             tail_clean = re.sub(r"\[[a-zA-Z_]+(?::[a-zA-Z_]+)?\]\s*", "", "".join(sentence_buf)).strip()
             if tail_clean:
                 _flush_sentence(tail_clean)

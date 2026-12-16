@@ -23,25 +23,32 @@
       "provider": "magnitude",
       "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf",
       "fallback_provider": "gemini",
-      "fallback_model": "gemini-3.8-flash"
+      "fallback_model": "gemini-2.5-flash"
     },
     "factual": {
       "provider": "gemini",
-      "model": "gemini-3.8-flash",
+      "model": "gemini-2.5-flash",
       "fallback_provider": "magnitude",
       "fallback_model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf"
     },
     "tool": {
       "provider": "gemini",
-      "model": "gemini-3.8-flash",
+      "model": "gemini-2.5-flash",
       "fallback_provider": "magnitude",
       "fallback_model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf"
     }
   },
   "default_model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf",
-  "fallback_model": "gemini-3.8-flash",
+  "low_resource_model": "hf:mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF/Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf",
+  "fallback_model": "gemini-2.5-flash",
   "models": {
     "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf": {
+      "temperature": 0.75,
+      "max_tokens": 700,
+      "top_p": 0.95,
+      "reasoning_effort": "none"
+    },
+    "hf:mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF/Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf": {
       "temperature": 0.75,
       "max_tokens": 700,
       "top_p": 0.95,

@@ -228,7 +228,7 @@ class SpeechToText:
         self,
         stop_event: threading.Event,
         on_barge_in: Callable[[], None],
-        consecutive_frames: int = 4,
+        consecutive_frames: int = 6,
     ) -> threading.Thread:
         """
         Monitor the microphone while Luna is speaking. If sustained user speech
@@ -253,9 +253,9 @@ class SpeechToText:
                         if stop_event.is_set():
                             break
                         mono = np.squeeze(data).copy()
-                        # Higher threshold during playback to reject speaker bleed
+                        # Higher threshold during playback to reject laptop speaker bleed
                         rms = float(np.sqrt(np.mean(mono ** 2)))
-                        if rms < max(self.energy_threshold * 1.4, 0.02):
+                        if rms < max(self.energy_threshold * 3.5, 0.065):
                             hits = 0
                             continue
                         is_speech, vad_state = self._is_speech_frame(mono, vad_state)

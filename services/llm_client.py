@@ -2,6 +2,9 @@ import base64
 import json
 import os
 import re
+import subprocess
+import httpx
+import psutil
 from openai import OpenAI
 
 from services.config_loader import load_model_config
@@ -26,7 +29,11 @@ class LLMClient:
             "default_model",
             "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf",
         )
-        self.fallback_model = self.model_config.get("fallback_model", "gemini-3.8-flash")
+        self.low_resource_model = self.model_config.get(
+            "low_resource_model",
+            "hf:mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF/Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf",
+        )
+        self.fallback_model = self.model_config.get("fallback_model", "gemini-2.5-flash")
         self._override_route = None
         self._reasoning_effort_override = None
 
@@ -53,12 +60,17 @@ class LLMClient:
         """Return selectable (provider, model) options from model_config.json."""
         options = [
             {"label": "Auto (Split-Brain)", "provider": None, "model": None},
-            {"label": "Gemini 3.8 Flash (Unified)", "provider": "gemini", "model": "gemini-3.8-flash"},
+            {"label": "Gemini 2.5 Flash (Unified)", "provider": "gemini", "model": "gemini-2.5-flash"},
             {"label": "Gemini 4 Hydrogen (Unified)", "provider": "gemini", "model": "gemini-4-hydrogen"},
             {
                 "label": "Huihui Qwen 3.5 35B-A3B Abliterated (Magnitude)",
                 "provider": "magnitude",
                 "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf",
+            },
+            {
+                "label": "Huihui Qwen 3.5 9B Abliterated (Magnitude - Low Resource)",
+                "provider": "magnitude",
+                "model": self.low_resource_model,
             },
             {"label": "GPT-4o Mini (OpenAI)", "provider": "openai", "model": "gpt-4o-mini"},
             {"label": "GPT-4o (OpenAI)", "provider": "openai", "model": "gpt-4o"},
@@ -117,17 +129,113 @@ class LLMClient:
             params["reasoning_effort"] = self._reasoning_effort_override
         return params
 
+    @staticmethod
+    def _get_available_memory_mb() -> tuple[float, float | None]:
+        """Return (free_system_ram_mb, free_vram_mb_or_none)."""
+        free_ram_mb = psutil.virtual_memory().available / (1024 * 1024)
+        free_vram_mb = None
+        try:
+            import torch
+            if torch.cuda.is_available():
+                free_bytes, _ = torch.cuda.mem_get_info()
+                free_vram_mb = free_bytes / (1024 * 1024)
+        except Exception:
+            pass
+        if free_vram_mb is None:
+            try:
+                out = subprocess.check_output(
+                    ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+                    text=True,
+                    timeout=1.5,
+                ).strip()
+                if out:
+                    free_vram_mb = float(out.splitlines()[0].strip())
+            except Exception:
+                pass
+        return free_ram_mb, free_vram_mb
+
+    @staticmethod
+    def _is_magnitude_worker_loaded() -> bool:
+        """Return True if a Magnitude inference-worker already holds a model in RAM (>= 500 MB)."""
+        try:
+            for proc in psutil.process_iter(["name", "cmdline", "memory_info"]):
+                name = (proc.info.get("name") or "").lower()
+                if "magnitude-inference" not in name:
+                    continue
+                cmdline = " ".join(proc.info.get("cmdline") or []).lower()
+                if "inference-worker" in cmdline:
+                    rss_mb = (proc.info["memory_info"].rss if proc.info.get("memory_info") else 0) / (1024 * 1024)
+                    if rss_mb >= 500:
+                        return True
+        except Exception:
+            pass
+        return False
+
+    def _can_fit_magnitude_model(self, model_name: str, free_ram_mb: float, free_vram_mb: float | None) -> bool:
+        """Pre-flight check whether free RAM and VRAM can accommodate the requested Magnitude model."""
+        if self._is_magnitude_worker_loaded():
+            # Worker already holds its model; only block if system RAM is critically exhausted.
+            return free_ram_mb >= 1000
+
+        is_heavy = "35b" in model_name.lower() or model_name == self.default_model
+        min_ram_mb = 3200 if is_heavy else 1000
+        min_vram_mb = 6000 if is_heavy else 4800
+
+        if free_ram_mb < min_ram_mb:
+            return False
+        if free_vram_mb is not None and free_vram_mb < min_vram_mb:
+            return False
+        return True
+
+    def _resolve_candidates(self, provider: str, model_name: str, fb_provider: str, fb_model: str) -> list[tuple[str, str]]:
+        """
+        Build an ordered list of (provider, model) candidates with pre-flight
+        memory checks so low RAM/VRAM switches to the 9B model or fast-falls back to cloud.
+        """
+        candidates: list[tuple[str, str]] = []
+
+        if provider == "magnitude":
+            free_ram_mb, free_vram_mb = self._get_available_memory_mb()
+            if self._can_fit_magnitude_model(model_name, free_ram_mb, free_vram_mb):
+                candidates.append((provider, model_name))
+                if self.low_resource_model and self.low_resource_model != model_name:
+                    if self._can_fit_magnitude_model(self.low_resource_model, free_ram_mb, free_vram_mb):
+                        candidates.append(("magnitude", self.low_resource_model))
+            elif self.low_resource_model and self.low_resource_model != model_name and self._can_fit_magnitude_model(
+                self.low_resource_model, free_ram_mb, free_vram_mb
+            ):
+                vram_str = f"{free_vram_mb:.0f} MB" if free_vram_mb is not None else "N/A"
+                print(
+                    f"[LLM preflight] Low memory (RAM={free_ram_mb:.0f} MB, VRAM={vram_str}) "
+                    f"for {model_name} -> switching to {self.low_resource_model}"
+                )
+                candidates.append(("magnitude", self.low_resource_model))
+            else:
+                vram_str = f"{free_vram_mb:.0f} MB" if free_vram_mb is not None else "N/A"
+                print(
+                    f"[LLM preflight] Low memory (RAM={free_ram_mb:.0f} MB, VRAM={vram_str}) "
+                    f"for local Magnitude -> fast fallback to {fb_provider}/{fb_model}"
+                )
+        else:
+            candidates.append((provider, model_name))
+
+        if (fb_provider, fb_model) not in candidates:
+            candidates.append((fb_provider, fb_model))
+
+        return candidates
+
     def call_model(self, provider_name: str, model_name: str, messages: list, tools: list = None):
         client = self._get_client(provider_name)
         config = self._model_params(model_name)
 
+        timeout = httpx.Timeout(120.0, connect=3.0) if provider_name == "magnitude" else httpx.Timeout(45.0, connect=5.0)
         kwargs = {
             "model": model_name,
             "messages": messages,
             "temperature": config["temperature"],
             "max_tokens": config["max_tokens"],
             "top_p": config["top_p"],
-            "timeout": 120 if provider_name == "magnitude" else 45,
+            "timeout": timeout,
         }
         if config.get("reasoning_effort") is not None:
             kwargs["reasoning_effort"] = config["reasoning_effort"]
@@ -138,25 +246,41 @@ class LLMClient:
         response = client.chat.completions.create(**kwargs)
         return response.choices[0].message
 
+    @staticmethod
+    def _summarize_error(err: Exception) -> str:
+        msg = str(err)
+        if "memory_shortage" in msg or "Not enough system memory" in msg:
+            return "not enough free system RAM for the local Magnitude model"
+        if "429" in msg or "RESOURCE_EXHAUSTED" in msg or "quota" in msg.lower():
+            return "API quota/rate limit exceeded (429)"
+        if "10061" in msg or "Connection refused" in msg or "ConnectError" in msg:
+            return "local server is not running"
+        if "timed out" in msg.lower() or "timeout" in msg.lower():
+            return "request timed out"
+        return msg[:140]
+
     def generate_response_stream(self, messages, user_input="", tool_mode=False, role=None):
         """
         Yields text chunks as they arrive from the LLM so TTS can begin
         speaking the first sentence immediately.
         """
         provider, model_name, fb_provider, fb_model = self._get_route(tool_mode, role=role)
-        print(f"[LLM stream] {role or ('tool' if tool_mode else 'conversation')} -> {provider}/{model_name}")
+        candidates = self._resolve_candidates(provider, model_name, fb_provider, fb_model)
+        print(f"[LLM stream] {role or ('tool' if tool_mode else 'conversation')} -> {candidates[0][0]}/{candidates[0][1]}")
 
-        for prov, mod in [(provider, model_name), (fb_provider, fb_model)]:
+        errors = []
+        for prov, mod in candidates:
             try:
                 client = self._get_client(prov)
                 config = self._model_params(mod)
+                timeout = httpx.Timeout(120.0, connect=3.0) if prov == "magnitude" else httpx.Timeout(45.0, connect=5.0)
                 stream_kwargs = {
                     "model": mod,
                     "messages": messages,
                     "temperature": config["temperature"],
                     "max_tokens": config["max_tokens"],
                     "top_p": config["top_p"],
-                    "timeout": 120 if prov == "magnitude" else 45,
+                    "timeout": timeout,
                     "stream": True,
                 }
                 if config.get("reasoning_effort") is not None:
@@ -168,6 +292,7 @@ class LLMClient:
                         yield delta
                 return
             except Exception as e:
+                errors.append(f"{prov}/{mod}: {self._summarize_error(e)}")
                 self.logger.log_event({
                     "interaction_type": "llm_stream_error",
                     "provider": prov,
@@ -175,40 +300,39 @@ class LLMClient:
                     "error": str(e),
                 })
 
-        yield "I couldn't reach the local or fallback LLM backend."
+        yield "LLM unavailable — " + "; ".join(errors) + "."
 
     def generate_response(self, messages, user_input="", tool_mode=False, role=None):
         provider, model_name, fb_provider, fb_model = self._get_route(tool_mode, role=role)
-        print(f"[LLM] {role or ('tool' if tool_mode else 'conversation')} -> {provider}/{model_name}")
+        candidates = self._resolve_candidates(provider, model_name, fb_provider, fb_model)
+        print(f"[LLM] {role or ('tool' if tool_mode else 'conversation')} -> {candidates[0][0]}/{candidates[0][1]}")
 
-        try:
-            msg = self.call_model(provider, model_name, messages)
-            return (msg.content or "").strip()
-        except Exception as e:
-            self.logger.log_event({
-                "interaction_type": "llm_error",
-                "provider": provider,
-                "model": model_name,
-                "error": str(e),
-            })
-
+        for idx, (prov, mod) in enumerate(candidates):
             try:
-                self.logger.log_event({
-                    "interaction_type": "llm_fallback",
-                    "provider": fb_provider,
-                    "model": fb_model,
-                })
-                msg = self.call_model(fb_provider, fb_model, messages)
+                if idx > 0:
+                    self.logger.log_event({
+                        "interaction_type": "llm_fallback",
+                        "provider": prov,
+                        "model": mod,
+                    })
+                msg = self.call_model(prov, mod, messages)
                 return (msg.content or "").strip()
-            except Exception as e2:
+            except Exception as e:
                 self.logger.log_event({
-                    "interaction_type": "llm_fatal",
-                    "error": str(e2),
+                    "interaction_type": "llm_error",
+                    "provider": prov,
+                    "model": mod,
+                    "error": str(e),
                 })
-                return (
-                    "I couldn't reach the local or fallback LLM backend. "
-                    "Make sure Magnitude is running (e.g. `magnitude serve`) or configure an API key."
-                )
+
+        self.logger.log_event({
+            "interaction_type": "llm_fatal",
+            "error": "All LLM candidates failed",
+        })
+        return (
+            "I couldn't reach the local or fallback LLM backend. "
+            "Make sure Magnitude is running (e.g. `magnitude serve`) or configure an API key."
+        )
 
     def analyze_image(self, image_path: str, prompt: str) -> str:
         """
@@ -239,9 +363,10 @@ class LLMClient:
         the input is purely conversational.
         """
         provider, model_name, fb_provider, fb_model = self._get_route(tool_mode=True)
-        print(f"[LLM] tool_router -> {provider}/{model_name}")
+        candidates = self._resolve_candidates(provider, model_name, fb_provider, fb_model)
+        print(f"[LLM] tool_router -> {candidates[0][0]}/{candidates[0][1]}")
 
-        for prov, mod in [(provider, model_name), (fb_provider, fb_model)]:
+        for prov, mod in candidates:
             try:
                 msg = self.call_model(prov, mod, messages, tools=tools)
                 if getattr(msg, "tool_calls", None):

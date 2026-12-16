@@ -150,6 +150,38 @@ class TextToSpeech:
                 return m, v
         return None, None
 
+    def _kokoro_blended_style(self, base_voice: str, emotion: str, intensity: float = 0.8):
+        """
+        Blend Kokoro style vectors per emotion so vocal timbre shifts naturally
+        while preserving the base voice identity.
+        """
+        base = self._kokoro.get_voice_style(base_voice)
+        emo_target_map = {
+            "excited": "af_sky",
+            "happy": "af_bella",
+            "playful": "af_sky",
+            "surprised": "af_sky",
+            "concerned": "af_nicole",
+            "sad": "af_nicole",
+            "reassuring": "af_aoede",
+            "affectionate": "af_nicole",
+            "whispering": "af_nicole",
+            "serious": "af_sarah",
+            "skeptical": "af_alloy",
+            "frustrated": "af_sarah",
+            "curious": "af_heart",
+            "thoughtful": "af_aoede",
+        }
+        target_name = emo_target_map.get(emotion)
+        if not target_name or target_name == base_voice:
+            return base
+        try:
+            target = self._kokoro.get_voice_style(target_name)
+            w = max(0.0, min(0.35, 0.28 * float(intensity)))
+            return (1.0 - w) * base + w * target
+        except Exception:
+            return base
+
     def _try_kokoro(self, seg: PreparedSpeechSegment):
         model_path, voices_path = self._find_kokoro_files()
         if not model_path or not voices_path:
@@ -160,13 +192,21 @@ class TextToSpeech:
                 self._kokoro = Kokoro(model_path, voices_path)
             voice_name = self.active_profile.voice_id or "af_heart"
             lang = self.active_profile.language or "en-us"
+            intensity = float(self.active_profile.settings.get("intensity", self.expressive_intensity))
+            style_vec = self._kokoro_blended_style(voice_name, seg.emotion, intensity)
             samples, sr = self._kokoro.create(
                 seg.text,
-                voice=voice_name,
+                voice=style_vec,
                 speed=seg.speed_factor,
                 lang=lang,
             )
-            return np.asarray(samples, dtype=np.float32), int(sr)
+            arr = np.asarray(samples, dtype=np.float32)
+            # Trim excess leading/trailing silence so sentence transitions feel natural
+            nz = np.where(np.abs(arr) > 0.003)[0]
+            if len(nz) > 0:
+                pad = int(sr * 0.04)
+                arr = arr[max(0, nz[0] - pad):min(len(arr), nz[-1] + pad)]
+            return arr, int(sr)
         except Exception as e:
             print(f"Kokoro ONNX error ({e}), falling back.")
             return None
@@ -307,6 +347,7 @@ class TextToSpeech:
         audio: np.ndarray,
         sample_rate: int,
         on_audio_frame=None,
+        on_progress=None,
     ) -> bool:
         sd.play(audio, samplerate=sample_rate)
         total_samples = len(audio)
@@ -321,8 +362,13 @@ class TextToSpeech:
                 except Exception:
                     pass
                 return False
+            elapsed = time.monotonic() - start_t
+            if on_progress is not None and duration > 0:
+                try:
+                    on_progress(min(1.0, elapsed / duration))
+                except Exception:
+                    pass
             if on_audio_frame is not None:
-                elapsed = time.monotonic() - start_t
                 idx = min(total_samples, int(elapsed * sample_rate))
                 chunk = audio[idx:min(total_samples, idx + hop)]
                 if len(chunk) > 0:
@@ -340,6 +386,11 @@ class TextToSpeech:
             except Exception:
                 pass
             return False
+        if on_progress is not None:
+            try:
+                on_progress(1.0)
+            except Exception:
+                pass
         return True
 
     def _play_text(self, item: Any):
@@ -386,7 +437,7 @@ class TextToSpeech:
             # Keep selected or restore? Audition leaves preview non-blocking; caller decides default.
             _ = prev
 
-    def create_session(self, on_audio_frame=None):
+    def create_session(self, on_audio_frame=None, on_playback_caption=None):
         self._stop_event.clear()
         text_q: queue.Queue = queue.Queue()
         audio_q: queue.Queue = queue.Queue(maxsize=4)
@@ -423,11 +474,32 @@ class TextToSpeech:
                 with state_lock:
                     state["current"] = seg.text
 
+                words = seg.text.split()
+
+                def _emit_progress(pct: float):
+                    if on_playback_caption is None or not words:
+                        return
+                    count = max(1, int(round(len(words) * max(0.0, min(1.0, pct)))))
+                    cur_partial = " ".join(words[:count])
+                    with state_lock:
+                        prefix = " ".join(state["spoken"]).strip()
+                    full = f"{prefix} {cur_partial}".strip() if prefix else cur_partial
+                    try:
+                        on_playback_caption(full)
+                    except Exception:
+                        pass
+
                 completed = True
                 if pcm is not None:
                     audio, sr = pcm
-                    completed = tts_ref._play_pcm_interruptible(audio, sr, on_audio_frame=on_audio_frame)
+                    completed = tts_ref._play_pcm_interruptible(
+                        audio,
+                        sr,
+                        on_audio_frame=on_audio_frame,
+                        on_progress=_emit_progress,
+                    )
                 else:
+                    _emit_progress(1.0)
                     with tts_ref._tts_lock:
                         if not tts_ref._stop_event.is_set():
                             tts_ref._speak_pyttsx3(seg.text, speed_factor=seg.speed_factor)

@@ -7,11 +7,17 @@ from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer
 from PyQt6.QtGui import (
     QBrush,
     QColor,
-    QConicalGradient,
     QPainter,
-    QPainterPath,
     QPen,
     QRadialGradient,
+)
+from PyQt6.QtOpenGL import (
+    QOpenGLBuffer,
+    QOpenGLShader,
+    QOpenGLShaderProgram,
+    QOpenGLVersionFunctionsFactory,
+    QOpenGLVersionProfile,
+    QOpenGLVertexArrayObject,
 )
 from PyQt6.QtOpenGLWidgets import QOpenGLWidget
 
@@ -41,11 +47,182 @@ class OrbState:
     )
 
 
+_VERT_SHADER = """
+attribute vec2 aPos;
+varying vec2 vUv;
+void main() {
+    vUv = aPos * 0.5 + 0.5;
+    gl_Position = vec4(aPos, 0.0, 1.0);
+}
+"""
+
+_FRAG_SHADER = """
+#ifdef GL_ES
+precision highp float;
+#endif
+
+varying vec2 vUv;
+
+uniform vec2 u_res;
+uniform float u_time;
+uniform int u_state;      // 0:IDLE, 1:LISTEN, 2:TRANSCRIBE, 3:THINK, 4:SPEAK, 5:INTERRUPT, 6:REFLECT, 7:ERROR
+uniform float u_rms;
+uniform float u_low;
+uniform float u_mid;
+uniform float u_high;
+uniform vec3 u_bg;
+uniform vec3 u_primary;
+uniform vec3 u_accent;
+uniform vec3 u_glow;
+uniform vec3 u_warn;
+uniform vec3 u_error;
+
+mat2 rot2(float a) {
+    float c = cos(a), s = sin(a);
+    return mat2(c, -s, s, c);
+}
+
+// Smooth minimum for liquid-glass blending
+float smin(float a, float b, float k) {
+    float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+    return mix(b, a, h) - k * h * (1.0 - h);
+}
+
+// 3D Torus-knot / twisted glass ribbon SDF for Idle/Listening
+float sdTorusKnot(vec3 p, float t, float rms) {
+    p.xz *= rot2(t * 0.35);
+    p.xy *= rot2(t * 0.22);
+    float r1 = 0.52 + rms * 0.08;
+    float r2 = 0.21 + rms * 0.05;
+    float a = atan(p.z, p.x);
+    vec2 cp = vec2(length(p.xz) - r1, p.y);
+    float twist = a * 2.5 + t * 0.6;
+    cp *= rot2(twist);
+    float d1 = length(cp - vec2(r2, 0.0)) - (0.14 + 0.03 * sin(a * 3.0 + t));
+    float d2 = length(cp + vec2(r2, 0.0)) - (0.12 + 0.03 * cos(a * 2.0 - t));
+    cp *= rot2(1.047);
+    float d3 = length(cp - vec2(r2 * 0.85, 0.0)) - 0.11;
+    return smin(smin(d1, d2, 0.14), d3, 0.14);
+}
+
+// Organic liquid-glass sphere SDF for Speaking / Thinking / Reflecting
+float sdLiquidSphere(vec3 p, float t, float rms, float low, float mid, float high, int st) {
+    float baseR = 0.74 + rms * 0.12 + low * 0.05;
+    if (st == 5) baseR -= 0.06; // interrupted contraction
+    float d = length(p) - baseR;
+    float amp = (st == 4) ? (0.045 + rms * 0.085 + mid * 0.04) :
+                (st == 1) ? (0.025 + rms * 0.06) :
+                (st == 3) ? 0.015 : 0.008;
+    float disp = sin(p.x * 4.2 + t * 2.1) * cos(p.y * 3.8 - t * 1.6) * sin(p.z * 4.5 + t * 1.3);
+    disp += 0.4 * sin(p.y * 7.5 + t * 3.0) * (0.2 + high);
+    return d + disp * amp;
+}
+
+float mapScene(vec3 p) {
+    if (u_state == 0 || u_state == 1) {
+        return sdTorusKnot(p, u_time, u_rms);
+    }
+    return sdLiquidSphere(p, u_time, u_rms, u_low, u_mid, u_high, u_state);
+}
+
+vec3 calcNormal(vec3 p) {
+    vec2 e = vec2(0.0025, 0.0);
+    return normalize(vec3(
+        mapScene(p + e.xyy) - mapScene(p - e.xyy),
+        mapScene(p + e.yxy) - mapScene(p - e.yxy),
+        mapScene(p + e.yyx) - mapScene(p - e.yyx)
+    ));
+}
+
+void main() {
+    vec2 uv = (gl_FragCoord.xy - 0.5 * u_res) / min(u_res.x, u_res.y);
+    uv *= 2.25;
+
+    vec3 col = u_bg;
+    vec3 tintPrimary = u_primary;
+    vec3 tintAccent = u_accent;
+    vec3 tintGlow = u_glow;
+    if (u_state == 7) {
+        tintPrimary = u_error;
+        tintAccent = mix(u_error, vec3(1.0), 0.3);
+        tintGlow = u_error;
+    } else if (u_state == 5) {
+        tintPrimary = u_warn;
+        tintAccent = mix(u_warn, vec3(1.0), 0.35);
+        tintGlow = u_warn;
+    }
+
+    // Soft ambient backdrop glow
+    float r2 = dot(uv, uv);
+    col += tintPrimary * exp(-r2 * 1.9) * (0.14 + u_rms * 0.22);
+
+    vec3 ro = vec3(0.0, 0.0, 2.35);
+    vec3 rd = normalize(vec3(uv, -1.65));
+
+    float t = 0.0;
+    float d = 0.0;
+    bool hit = false;
+    for (int i = 0; i < 56; i++) {
+        vec3 p = ro + rd * t;
+        d = mapScene(p);
+        if (d < 0.002) {
+            hit = true;
+            break;
+        }
+        if (t > 4.2) break;
+        t += d * 0.85;
+    }
+
+    if (hit) {
+        vec3 p = ro + rd * t;
+        vec3 n = calcNormal(p);
+        vec3 v = -rd;
+        float fresnel = pow(1.0 - max(dot(n, v), 0.0), 2.8);
+
+        // Two crisp studio specular highlights for liquid-glass look
+        vec3 l1 = normalize(vec3(-0.65, 0.80, 0.75));
+        vec3 l2 = normalize(vec3(0.75, -0.55, 0.55));
+        vec3 h1 = normalize(l1 + v);
+        vec3 h2 = normalize(l2 + v);
+        float spec1 = pow(max(dot(n, h1), 0.0), 64.0);
+        float spec2 = pow(max(dot(n, h2), 0.0), 32.0);
+
+        // Internal volumetric silk waves / stardust
+        float wave1 = sin(p.y * 5.5 + sin(p.x * 3.5 + u_time * 1.7) * 1.6 + u_time * 1.2);
+        float wave2 = cos(p.x * 4.8 - sin(p.z * 3.2 - u_time * 1.4) * 1.4);
+        float ribbon = smoothstep(0.55, 0.98, abs(wave1 * 0.6 + wave2 * 0.4));
+
+        // Thinking mode: warm-amber + violet intersecting energy ribbons inside dark glass
+        vec3 innerCol = mix(tintPrimary * 0.25, tintAccent * 0.85, ribbon * (0.65 + u_mid * 0.5));
+        if (u_state == 3 || u_state == 2) {
+            vec3 warmEnergy = vec3(0.98, 0.55, 0.28);
+            float silk = exp(-abs(p.y + 0.15 * sin(p.x * 3.2 + u_time * 2.2)) * 12.0);
+            innerCol = mix(innerCol, warmEnergy, silk * 0.85);
+        }
+
+        // Speaking mode: shimmering internal stardust particles
+        if (u_state == 4) {
+            float dust = pow(max(0.0, sin(p.x * 18.0 + u_time * 3.0) * cos(p.y * 19.0 - u_time * 2.5) * sin(p.z * 17.0)), 4.0);
+            innerCol += tintGlow * dust * (0.9 + u_high * 1.6);
+        }
+
+        // Glass body + Fresnel rim + crisp speculars
+        vec3 glassCol = mix(u_bg * 0.6 + innerCol * 0.85, tintGlow, fresnel * 0.92);
+        glassCol += vec3(1.0) * (spec1 * 0.95 + spec2 * 0.35);
+        glassCol += tintAccent * fresnel * (0.45 + u_rms * 0.65);
+
+        col = glassCol;
+    }
+
+    gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+"""
+
+
 class VoiceOrbWidget(QOpenGLWidget):
     """
-    Modular, hardware-accelerated Luna Voice Orb renderer.
-    Designed behind a clean state + AudioAnalyzer interface so it can be
-    swapped (e.g. for Live2D) without modifying STT, TTS, or ConversationManager.
+    Modular, hardware-accelerated 3D GLSL shader Luna Voice Orb.
+    Includes automatic QPainter fallback if an environment lacks OpenGL shaders.
     """
 
     def __init__(self, audio_analyzer: Optional[AudioAnalyzer] = None, parent=None):
@@ -53,7 +230,6 @@ class VoiceOrbWidget(QOpenGLWidget):
         self.audio_analyzer = audio_analyzer
         self._state = OrbState.IDLE
         self._phase = 0.0
-        self._breath = 0.0
         self._rms = 0.0
         self._low = 0.0
         self._mid = 0.0
@@ -61,10 +237,17 @@ class VoiceOrbWidget(QOpenGLWidget):
         self._interrupt_flash = 0.0
         self._active = False
 
+        self._program: Optional[QOpenGLShaderProgram] = None
+        self._vbo: Optional[QOpenGLBuffer] = None
+        self._vao: Optional[QOpenGLVertexArrayObject] = None
+        self._gl = None
+        self._gl_ready = False
+        self._gl_failed = False
+
         self.setMinimumSize(220, 220)
 
         self._timer = QTimer(self)
-        self._timer.setInterval(25)  # ~40 FPS smooth animation
+        self._timer.setInterval(20)  # ~50 FPS smooth GLSL rendering
         self._timer.timeout.connect(self._tick)
 
     def set_audio_analyzer(self, analyzer: Optional[AudioAnalyzer]) -> None:
@@ -83,7 +266,6 @@ class VoiceOrbWidget(QOpenGLWidget):
         return self._state
 
     def set_active(self, active: bool) -> None:
-        """Pause rendering timer when Voice Stage is hidden to save CPU/GPU."""
         self._active = bool(active)
         if self._active:
             if not self._timer.isActive():
@@ -108,209 +290,120 @@ class VoiceOrbWidget(QOpenGLWidget):
             self.set_audio_frame(frame)
 
         speed_map = {
-            OrbState.IDLE: 0.022,
-            OrbState.LISTENING: 0.045 + self._rms * 0.05,
-            OrbState.TRANSCRIBING: 0.065,
-            OrbState.THINKING: 0.055,
-            OrbState.SPEAKING: 0.055 + self._rms * 0.08,
-            OrbState.INTERRUPTED: 0.09,
-            OrbState.REFLECTING: 0.018,
-            OrbState.ERROR: 0.02,
+            OrbState.IDLE: 0.018,
+            OrbState.LISTENING: 0.032 + self._rms * 0.04,
+            OrbState.TRANSCRIBING: 0.045,
+            OrbState.THINKING: 0.040,
+            OrbState.SPEAKING: 0.045 + self._rms * 0.06,
+            OrbState.INTERRUPTED: 0.06,
+            OrbState.REFLECTING: 0.014,
+            OrbState.ERROR: 0.018,
         }
-        self._phase += speed_map.get(self._state, 0.025)
-        self._breath += 0.035
+        self._phase += speed_map.get(self._state, 0.02)
         if self._interrupt_flash > 0.0:
             self._interrupt_flash = max(0.0, self._interrupt_flash - 0.06)
         self.update()
 
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        self._draw_orb(painter, self.width(), self.height())
-        painter.end()
+    def initializeGL(self) -> None:
+        try:
+            import struct
 
-    def _draw_orb(self, p: QPainter, w: int, h: int) -> None:
+            prog = QOpenGLShaderProgram(self)
+            if not prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Vertex, _VERT_SHADER):
+                raise RuntimeError(prog.log())
+            if not prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Fragment, _FRAG_SHADER):
+                raise RuntimeError(prog.log())
+            if not prog.link():
+                raise RuntimeError(prog.log())
+
+            vao = QOpenGLVertexArrayObject(self)
+            vao.create()
+            vao.bind()
+
+            vbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
+            vbo.create()
+            vbo.bind()
+            quad = struct.pack("8f", -1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0)
+            vbo.allocate(quad, len(quad))
+
+            loc = prog.attributeLocation("aPos")
+            prog.enableAttributeArray(loc)
+            prog.setAttributeBuffer(loc, 0x1406, 0, 2, 0)  # GL_FLOAT
+
+            vbo.release()
+            vao.release()
+
+            self._program = prog
+            self._vbo = vbo
+            self._vao = vao
+            prof = QOpenGLVersionProfile()
+            prof.setVersion(2, 1)
+            self._gl = QOpenGLVersionFunctionsFactory.get(prof, self.context())
+            if self._gl is None:
+                raise RuntimeError("QOpenGLFunctions_2_1 unavailable")
+            self._gl_ready = True
+        except Exception as e:
+            print(f"VoiceOrb GLSL init fallback ({e})")
+            self._gl_failed = True
+            self._gl_ready = False
+
+    def paintGL(self) -> None:
+        if not self._gl_ready or self._program is None or self._gl is None:
+            return
+        f = self._gl
+        dpr = self.devicePixelRatioF()
+        w = max(1, int(self.width() * dpr))
+        h = max(1, int(self.height() * dpr))
+        f.glViewport(0, 0, w, h)
+
         tokens = get_active_theme_tokens()
-        cx = w * 0.5
-        cy = h * 0.5
-        base_r = min(w, h) * 0.30
+        f.glClearColor(tokens.bg.redF(), tokens.bg.greenF(), tokens.bg.blueF(), 1.0)
+        f.glClear(0x00004000)  # GL_COLOR_BUFFER_BIT
 
-        # Subtle floating Y offset in IDLE / REFLECTING
-        float_y = math.sin(self._breath * 0.8) * (4.0 if self._state in (OrbState.IDLE, OrbState.REFLECTING) else 1.5)
-        cy += float_y
+        state_idx = OrbState.ALL.index(self._state) if self._state in OrbState.ALL else 0
 
-        # State-derived color accent
-        primary = QColor(tokens.primary)
-        accent = QColor(tokens.accent)
-        glow = QColor(tokens.glow)
-        if self._state == OrbState.ERROR:
-            primary = QColor(tokens.error)
-            accent = tokens.error.lighter(115)
-            glow = tokens.error.lighter(130)
-        elif self._state == OrbState.INTERRUPTED or self._interrupt_flash > 0.1:
-            primary = QColor(tokens.warn)
-            accent = tokens.warn.lighter(120)
-            glow = tokens.warn.lighter(135)
-        elif self._state == OrbState.SPEAKING:
-            accent = tokens.glow
+        self._program.bind()
+        self._program.setUniformValue("u_res", float(w), float(h))
+        self._program.setUniformValue("u_time", float(self._phase))
+        self._program.setUniformValue("u_state", int(state_idx))
+        self._program.setUniformValue("u_rms", float(self._rms))
+        self._program.setUniformValue("u_low", float(self._low))
+        self._program.setUniformValue("u_mid", float(self._mid))
+        self._program.setUniformValue("u_high", float(self._high))
 
-        # Audio-driven radius breathing
-        breath_amp = 0.028 * math.sin(self._breath)
-        audio_scale = 1.0 + breath_amp
-        if self._state == OrbState.LISTENING:
-            audio_scale += self._rms * 0.12
-        elif self._state == OrbState.SPEAKING:
-            audio_scale += self._rms * 0.16 + self._low * 0.05
-        elif self._state == OrbState.INTERRUPTED:
-            audio_scale -= self._interrupt_flash * 0.08
+        for uname, col in (
+            ("u_bg", tokens.bg),
+            ("u_primary", tokens.primary),
+            ("u_accent", tokens.accent),
+            ("u_glow", tokens.glow),
+            ("u_warn", tokens.warn),
+            ("u_error", tokens.error),
+        ):
+            self._program.setUniformValue(uname, col.redF(), col.greenF(), col.blueF())
 
-        r = max(24.0, base_r * audio_scale)
+        if self._vao is not None:
+            self._vao.bind()
+        f.glDrawArrays(0x0005, 0, 4)  # GL_TRIANGLE_STRIP
+        if self._vao is not None:
+            self._vao.release()
+        self._program.release()
 
-        # 1. Outer Ambient Halo
-        halo_r = r * (1.72 + self._rms * 0.35)
-        halo_grad = QRadialGradient(cx, cy, halo_r)
-        c_halo = QColor(glow)
-        c_halo.setAlpha(int(48 + self._rms * 65))
-        c_halo_mid = QColor(primary)
-        c_halo_mid.setAlpha(int(20 + self._rms * 25))
-        c_clear = QColor(primary)
-        c_clear.setAlpha(0)
-        halo_grad.setColorAt(0.0, c_halo)
-        halo_grad.setColorAt(0.52, c_halo_mid)
-        halo_grad.setColorAt(1.0, c_clear)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QBrush(halo_grad))
-        p.drawEllipse(QPointF(cx, cy), halo_r, halo_r)
-
-        # 2. Organic Deformed Liquid-Glass Outer Shell
-        shell_path = self._build_organic_contour(cx, cy, r)
-        p.save()
-        p.setClipPath(shell_path)
-
-        # Base translucent sphere gradient
-        sphere_grad = QRadialGradient(cx - r * 0.25, cy - r * 0.28, r * 1.35)
-        c_core = QColor(accent)
-        c_core.setAlpha(170)
-        c_mid = QColor(primary)
-        c_mid.setAlpha(205)
-        c_edge = QColor(tokens.surface2)
-        c_edge.setAlpha(235)
-        sphere_grad.setColorAt(0.0, c_core)
-        sphere_grad.setColorAt(0.55, c_mid)
-        sphere_grad.setColorAt(1.0, c_edge)
-        p.fillPath(shell_path, QBrush(sphere_grad))
-
-        # 3. Fluid Internal Energy Ribbons (Conical + Wave layers)
-        con_grad = QConicalGradient(cx, cy, (self._phase * 42.0) % 360.0)
-        c1 = QColor(glow)
-        c1.setAlpha(120 if self._state != OrbState.REFLECTING else 70)
-        c2 = QColor(tokens.surface1)
-        c2.setAlpha(40)
-        c3 = QColor(primary)
-        c3.setAlpha(140)
-        con_grad.setColorAt(0.0, c1)
-        con_grad.setColorAt(0.35, c2)
-        con_grad.setColorAt(0.7, c3)
-        con_grad.setColorAt(1.0, c1)
-        p.fillPath(shell_path, QBrush(con_grad))
-
-        # Internal audio-reactive fluid waves
-        self._draw_internal_waves(p, cx, cy, r, glow, accent)
-
-        # 4. Top-Left Liquid-Glass Specular Highlight
-        spec_rect = QRectF(cx - r * 0.62, cy - r * 0.68, r * 0.92, r * 0.56)
-        spec_grad = QRadialGradient(spec_rect.center(), r * 0.55)
-        c_spec = QColor(255, 255, 255, 115)
-        c_spec_end = QColor(255, 255, 255, 0)
-        spec_grad.setColorAt(0.0, c_spec)
-        spec_grad.setColorAt(1.0, c_spec_end)
-        p.setBrush(QBrush(spec_grad))
-        p.drawEllipse(spec_rect)
-
-        p.restore()
-
-        # 5. Crisp Fresnel Rim Lighting
-        rim_color = QColor(glow)
-        rim_color.setAlpha(int(140 + self._high * 90))
-        p.setPen(QPen(rim_color, 1.8))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawPath(shell_path)
-
-        # 6. Subtle orbital focus arc in THINKING / TRANSCRIBING
-        if self._state in (OrbState.THINKING, OrbState.TRANSCRIBING, OrbState.REFLECTING):
-            arc_r = r * 1.16
-            arc_rect = QRectF(cx - arc_r, cy - arc_r, arc_r * 2, arc_r * 2)
-            arc_color = QColor(accent)
-            arc_color.setAlpha(150 if self._state != OrbState.REFLECTING else 85)
-            p.setPen(QPen(arc_color, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            start_deg = int((self._phase * 90.0) % 360) * 16
-            span_deg = (110 if self._state == OrbState.TRANSCRIBING else 75) * 16
-            p.drawArc(arc_rect, start_deg, span_deg)
-
-    def _build_organic_contour(self, cx: float, cy: float, r: float) -> QPainterPath:
-        pts = []
-        steps = 64
-        deform = 0.014
-        if self._state == OrbState.LISTENING:
-            deform = 0.02 + self._rms * 0.08 + self._mid * 0.04
-        elif self._state == OrbState.SPEAKING:
-            deform = 0.025 + self._rms * 0.11 + self._low * 0.05
-        elif self._state in (OrbState.THINKING, OrbState.TRANSCRIBING):
-            deform = 0.024
-
-        for i in range(steps):
-            theta = (i / float(steps)) * math.tau
-            wave = (
-                math.sin(theta * 3.0 + self._phase * 1.7) * 0.55
-                + math.cos(theta * 5.0 - self._phase * 1.2) * 0.30
-                + math.sin(theta * 7.0 + self._phase * 2.4) * (0.15 + self._high * 0.35)
-            )
-            ri = r * (1.0 + deform * wave)
-            pts.append(QPointF(cx + math.cos(theta) * ri, cy + math.sin(theta) * ri))
-
-        path = QPainterPath()
-        path.moveTo(pts[0])
-        for i in range(steps):
-            p1 = pts[i]
-            p2 = pts[(i + 1) % steps]
-            mid = QPointF((p1.x() + p2.x()) * 0.5, (p1.y() + p2.y()) * 0.5)
-            path.quadTo(p1, mid)
-        path.closeSubpath()
-        return path
-
-    def _draw_internal_waves(
-        self,
-        p: QPainter,
-        cx: float,
-        cy: float,
-        r: float,
-        glow: QColor,
-        accent: QColor,
-    ) -> None:
-        amp_base = r * (0.08 + self._rms * 0.22 + self._mid * 0.08)
-        for layer_idx, (freq, speed, alpha, col) in enumerate((
-            (2.2, 1.3, 95, glow),
-            (3.4, -1.7, 70, accent),
-        )):
-            wave_path = QPainterPath()
-            y_off = cy + (layer_idx - 0.5) * r * 0.16
-            x_start = cx - r * 1.1
-            x_end = cx + r * 1.1
-            n_pts = 36
-            for i in range(n_pts + 1):
-                t = i / float(n_pts)
-                x = x_start + (x_end - x_start) * t
-                env = math.sin(t * math.pi)
-                y = y_off + math.sin(t * freq * math.pi + self._phase * speed) * amp_base * env
-                if i == 0:
-                    wave_path.moveTo(x, y)
-                else:
-                    wave_path.lineTo(x, y)
-            wave_path.lineTo(x_end, cy + r * 1.2)
-            wave_path.lineTo(x_start, cy + r * 1.2)
-            wave_path.closeSubpath()
-            c_fill = QColor(col)
-            c_fill.setAlpha(alpha)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QBrush(c_fill))
-            p.drawPath(wave_path)
+    def paintEvent(self, event) -> None:
+        if not self._gl_failed:
+            super().paintEvent(event)
+            return
+        # Software fallback only if OpenGL shader compilation failed
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        tokens = get_active_theme_tokens()
+        p.fillRect(self.rect(), tokens.bg)
+        cx, cy = self.width() * 0.5, self.height() * 0.5
+        r = min(self.width(), self.height()) * 0.28 * (1.0 + self._rms * 0.15)
+        grad = QRadialGradient(cx, cy, r)
+        grad.setColorAt(0.0, tokens.glow)
+        grad.setColorAt(0.6, tokens.primary)
+        grad.setColorAt(1.0, tokens.surface2)
+        p.setPen(QPen(tokens.accent, 2.0))
+        p.setBrush(QBrush(grad))
+        p.drawEllipse(QPointF(cx, cy), r, r)
+        p.end()

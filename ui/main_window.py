@@ -87,7 +87,7 @@ class MainWindow(QWidget):
         ("home", "⌂", "Home"),
         ("chat", "💬", "Chat"),
         ("voice", "🎙", "Voice Stage"),
-        ("evolution", "🧬", "Evolution"),
+        ("evolution", "🧬", "Luna Profile"),
         ("agents", "🤖", "Agents"),
         ("workflows", "⚡", "Workflows"),
         ("knowledge", "📚", "Knowledge"),
@@ -1395,6 +1395,7 @@ class MainWindow(QWidget):
         self.voice_worker.barge_in_detected.connect(self._on_voice_barge_in)
         self.voice_worker.state_changed.connect(self._set_status)
         self.voice_worker.chunk_received.connect(self._on_voice_chunk)
+        self.voice_worker.playback_caption_updated.connect(self._on_playback_caption)
         self.voice_worker.step_updated.connect(self._on_step_updated)
         self.voice_worker.approval_requested.connect(
             lambda t, a, tier, desc, w=self.voice_worker: self._on_approval_requested(w, t, a, tier, desc)
@@ -1469,12 +1470,16 @@ class MainWindow(QWidget):
         self.chat_container.adjustSize()
         QTimer.singleShot(10, self.scroll_to_bottom)
 
+    def _on_playback_caption(self, spoken_text: str):
+        if self._cancelled:
+            return
+        if hasattr(self, "voice_stage_ws"):
+            self.voice_stage_ws.set_luna_caption(spoken_text)
+
     def _on_voice_chunk(self, delta: str):
         if self._cancelled or self._stream_bubble is None:
             return
         self._stream_bubble.label.setText(self._stream_bubble.label.text() + delta)
-        if hasattr(self, "voice_stage_ws"):
-            self.voice_stage_ws.append_luna_caption(delta)
         self.chat_container.adjustSize()
         self.scroll_to_bottom()
 
@@ -1505,6 +1510,14 @@ class MainWindow(QWidget):
             self._stream_bubble = None
             self._set_processing(False)
             self._set_status("Idle")
+            if hasattr(self, "voice_stage_ws"):
+                if not response:
+                    self.voice_stage_ws.set_luna_caption("No response received — check your LLM backend.")
+                    self.voice_stage_ws.set_orb_state(OrbState.ERROR, "Error")
+                else:
+                    if not self.controller.voice_output_enabled:
+                        self.voice_stage_ws.set_luna_caption(str(response))
+                    self.voice_stage_ws.set_orb_state(OrbState.IDLE, "Idle")
             self.refresh_history_sidebar()
         else:
             self.add_message(text, True)

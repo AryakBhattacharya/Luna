@@ -274,6 +274,22 @@ class ConversationManager:
         self.last_response = response_text
         return response_text
 
+    _TOOL_HINT_RE = re.compile(
+        r"\b(open|launch|close|timer|alarm|remind|search|google|weather|news|email|gmail|mail|"
+        r"calendar|event|meeting|drive|task|todo|file|folder|directory|read|write|edit|delete|"
+        r"run|execute|command|powershell|terminal|download|play|pause|resume|next|previous|skip|"
+        r"volume|mute|brightness|screenshot|screen|remember|note|shutdown|restart|sleep|lock|"
+        r"clipboard|url|http|https)\b",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def _needs_tool_router(cls, user_input: str) -> bool:
+        text = (user_input or "").strip()
+        if not text:
+            return False
+        return bool(cls._TOOL_HINT_RE.search(text))
+
     def handle_user_input_stream(
         self,
         user_input: str,
@@ -287,44 +303,46 @@ class ConversationManager:
         on_reflection=None,
     ):
         """
-        Streaming variant of handle_user_input(): runs AgentLoop when tools are
-        needed, or runs Surface -> Deep -> Reflection for low-latency emotion-aware TTS.
+        Streaming variant of handle_user_input(): runs AgentLoop only when
+        tool-related intent is detected, or streams conversation tokens directly
+        via Surface -> Deep -> Reflection for low-latency emotion-aware TTS.
         """
         self.proactivity_manager.note_user_activity()
-        router_prompt = self._build_tool_router_prompt()
-        agent_result = self.agent_loop.run(
-            user_input=user_input,
-            system_prompt=router_prompt,
-            history=self.history,
-            on_step=on_step,
-            approval_callback=approval_callback,
-            cancel_check=cancel_check,
-        )
-
-        if agent_result.cancelled:
-            self.last_response = agent_result.response_text
-            return agent_result.response_text
-
-        if agent_result.used_tools:
-            if on_step:
-                on_step("Summarizing results...")
-            response_text = self._summarize_agent_result(user_input, agent_result)
-            if on_chunk:
-                on_chunk(response_text)
-            if on_segment:
-                _, segs = parse_speech_segments(response_text)
-                for seg in segs:
-                    on_segment(seg)
-            self.history.append({"role": "user", "content": user_input})
-            self.history.append({"role": "assistant", "content": response_text})
-            self.memory_store.add_message("user", user_input, session_id=self.current_session_id)
-            self.memory_store.add_message("assistant", response_text, session_id=self.current_session_id)
-            self._record_interaction(
-                user_input, response_text, "tool_execution", agent_result=agent_result
+        if self._needs_tool_router(user_input):
+            router_prompt = self._build_tool_router_prompt()
+            agent_result = self.agent_loop.run(
+                user_input=user_input,
+                system_prompt=router_prompt,
+                history=self.history,
+                on_step=on_step,
+                approval_callback=approval_callback,
+                cancel_check=cancel_check,
             )
-            self._schedule_profile_extraction(user_input, response_text)
-            self.last_response = response_text
-            return response_text
+
+            if agent_result.cancelled:
+                self.last_response = agent_result.response_text
+                return agent_result.response_text
+
+            if agent_result.used_tools:
+                if on_step:
+                    on_step("Summarizing results...")
+                response_text = self._summarize_agent_result(user_input, agent_result)
+                if on_chunk:
+                    on_chunk(response_text)
+                if on_segment:
+                    _, segs = parse_speech_segments(response_text)
+                    for seg in segs:
+                        on_segment(seg)
+                self.history.append({"role": "user", "content": user_input})
+                self.history.append({"role": "assistant", "content": response_text})
+                self.memory_store.add_message("user", user_input, session_id=self.current_session_id)
+                self.memory_store.add_message("assistant", response_text, session_id=self.current_session_id)
+                self._record_interaction(
+                    user_input, response_text, "tool_execution", agent_result=agent_result
+                )
+                self._schedule_profile_extraction(user_input, response_text)
+                self.last_response = response_text
+                return response_text
 
         # Tier 1: Surface reflex check
         surface = self.surface_layer.evaluate(

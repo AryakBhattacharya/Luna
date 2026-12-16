@@ -61,6 +61,7 @@ class VoiceWorker(QThread, _AgentWorkerMixin):
     user_text_ready = pyqtSignal(str)
     partial_received = pyqtSignal(str)
     chunk_received = pyqtSignal(str)
+    playback_caption_updated = pyqtSignal(str)
     speaking_started = pyqtSignal()
     barge_in_detected = pyqtSignal()
     state_changed = pyqtSignal(str)
@@ -79,6 +80,7 @@ class VoiceWorker(QThread, _AgentWorkerMixin):
             on_user_text=self.user_text_ready.emit,
             on_partial=self.partial_received.emit,
             on_chunk=self.chunk_received.emit,
+            on_playback_caption=self.playback_caption_updated.emit,
             on_speaking=self.speaking_started.emit,
             on_barge_in=self.barge_in_detected.emit,
             on_state=self.state_changed.emit,
