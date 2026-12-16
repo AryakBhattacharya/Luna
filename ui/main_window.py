@@ -86,7 +86,6 @@ class MainWindow(QWidget):
     NAV_ITEMS = [
         ("home", "⌂", "Home"),
         ("chat", "💬", "Chat"),
-        ("voice", "🎙", "Voice Stage"),
         ("evolution", "🧬", "Luna Profile"),
         ("agents", "🤖", "Agents"),
         ("workflows", "⚡", "Workflows"),
@@ -422,6 +421,21 @@ class MainWindow(QWidget):
         self.scroll.setWidget(self.chat_container)
         self.center_stack.addWidget(self.scroll)
 
+        # Embedded Voice Stage (center_stack index 2)
+        self.voice_stage_ws = VoiceStageWorkspace(
+            audio_analyzer=self.controller.audio_analyzer,
+            embedded=True,
+            parent=self,
+        )
+        self.voice_stage_ws.set_voice_profile_name(
+            self.controller.get_voice_settings()[0].replace("profile:", "")
+        )
+        self.voice_stage_ws.talk_requested.connect(self._on_voice_stage_talk)
+        self.voice_stage_ws.stop_requested.connect(self._exit_voice_mode)
+        self.voice_stage_ws.mute_toggled.connect(self._on_voice_mute_toggled)
+        self.voice_stage_ws.settings_requested.connect(lambda: self.open_settings(initial_tab=0))
+        self.center_stack.addWidget(self.voice_stage_ws)
+
         self.center_stack.setCurrentIndex(0)
         chat_pane_layout.addWidget(self.center_stack, 1)
 
@@ -492,26 +506,23 @@ class MainWindow(QWidget):
         self.send_btn.clicked.connect(self.on_send_or_stop)
         toolbar.addWidget(self.send_btn)
 
+        self.voice_mode_btn = QPushButton("✦")
+        self.voice_mode_btn.setObjectName("voiceModeBtn")
+        self.voice_mode_btn.setFixedSize(34, 30)
+        self.voice_mode_btn.setToolTip("Start Voice")
+        self.voice_mode_btn.setStyleSheet(
+            "QPushButton { background-color: #A78BFA; color: #080A12; border-radius: 15px; font-weight: 700; }"
+            "QPushButton:hover { background-color: #C4B5FD; }"
+        )
+        self.voice_mode_btn.clicked.connect(self._toggle_voice_mode)
+        toolbar.addWidget(self.voice_mode_btn)
+
         self.input.returnPressed.connect(self.handle_text)
         comp_layout.addLayout(toolbar)
         chat_pane_layout.addWidget(composer)
         self.main_stack.addWidget(chat_pane)
 
-        # 2: Voice Stage
-        self.voice_stage_ws = VoiceStageWorkspace(
-            audio_analyzer=self.controller.audio_analyzer,
-            parent=self,
-        )
-        self.voice_stage_ws.set_voice_profile_name(
-            self.controller.get_voice_settings()[0].replace("profile:", "")
-        )
-        self.voice_stage_ws.talk_requested.connect(self._on_voice_stage_talk)
-        self.voice_stage_ws.stop_requested.connect(self.cancel_processing)
-        self.voice_stage_ws.mute_toggled.connect(self._on_voice_mute_toggled)
-        self.voice_stage_ws.settings_requested.connect(lambda: self.open_settings(initial_tab=0))
-        self.main_stack.addWidget(self.voice_stage_ws)
-
-        # 3: Evolution Dashboard
+        # 2: Evolution Dashboard
         self.evolution_service = EvolutionDashboardService(self.controller.manager)
         self.evolution_ws = EvolutionDashboardWorkspace(self.evolution_service, parent=self)
         self.main_stack.addWidget(self.evolution_ws)
@@ -585,7 +596,9 @@ class MainWindow(QWidget):
         self.breadcrumb_lbl.setText(label)
         self._settings_store.setValue("last_workspace", key)
         if hasattr(self, "voice_stage_ws"):
-            self.voice_stage_ws.set_stage_active(key == "voice")
+            self.voice_stage_ws.set_stage_active(
+                key == "chat" and self.center_stack.currentIndex() == 2
+            )
         if key == "knowledge":
             self.knowledge_ws.refresh()
         elif key == "home":
@@ -646,7 +659,6 @@ class MainWindow(QWidget):
         actions = [
             ("nav:home", "Go to Home / Dashboard", "Workspace"),
             ("nav:chat", "Go to Chat", "Workspace"),
-            ("nav:voice", "Go to Voice Stage", "Workspace"),
             ("nav:evolution", "Go to Evolution Profile", "Workspace"),
             ("nav:agents", "Go to AI Agents", "Workspace"),
             ("nav:workflows", "Go to Workflows", "Workspace"),
@@ -1404,12 +1416,47 @@ class MainWindow(QWidget):
         self.voice_worker.finished.connect(self.on_voice_response)
         self.voice_worker.start()
 
-    def _on_voice_stage_talk(self):
-        if self._active_voice_conversation:
-            return
+    def _toggle_voice_mode(self):
+        if self.center_stack.currentIndex() == 2 or self._active_voice_conversation:
+            self._exit_voice_mode()
+        else:
+            self._enter_voice_mode()
+
+    def _enter_voice_mode(self):
+        self.navigate_to("chat")
+        self.center_stack.setCurrentIndex(2)
+        self.voice_stage_ws.set_stage_active(True)
+        self.voice_stage_ws.set_orb_state(OrbState.LISTENING, "Listening")
+        self.voice_mode_btn.setText("✕")
+        self.voice_mode_btn.setToolTip("End Voice")
+        self.voice_mode_btn.setStyleSheet(
+            "QPushButton { background-color: #FB7185; color: #080A12; border-radius: 15px; font-weight: 700; }"
+            "QPushButton:hover { background-color: #FDA4AF; }"
+        )
+        self.input.setPlaceholderText("Type or speak...")
         self._active_voice_conversation = True
         self._silence_streak = 0
         self.handle_voice()
+
+    def _exit_voice_mode(self):
+        if self._is_processing or self._active_voice_conversation:
+            self.cancel_processing()
+        self.voice_stage_ws.set_stage_active(False)
+        self.voice_stage_ws.set_orb_state(OrbState.IDLE, "Idle")
+        has_msgs = self.chat_layout.count() > 1
+        self.center_stack.setCurrentIndex(1 if has_msgs else 0)
+        self.voice_mode_btn.setText("✦")
+        self.voice_mode_btn.setToolTip("Start Voice")
+        self.voice_mode_btn.setStyleSheet(
+            "QPushButton { background-color: #A78BFA; color: #080A12; border-radius: 15px; font-weight: 700; }"
+            "QPushButton:hover { background-color: #C4B5FD; }"
+        )
+        self.input.setPlaceholderText("Ask Luna anything, or type a command...")
+
+    def _on_voice_stage_talk(self):
+        if self._active_voice_conversation:
+            return
+        self._enter_voice_mode()
 
     def _on_voice_mute_toggled(self, enabled: bool):
         self.controller.voice_output_enabled = bool(enabled) if hasattr(self.controller, "voice_output_enabled") else True
@@ -1541,8 +1588,8 @@ class MainWindow(QWidget):
         if self._in_tray_mode():
             self.wake_worker.resume()
         self._set_status("Idle")
-        if hasattr(self, "voice_stage_ws"):
-            self.voice_stage_ws.set_orb_state(OrbState.IDLE, "Idle")
+        if hasattr(self, "voice_stage_ws") and self.center_stack.currentIndex() == 2:
+            self._exit_voice_mode()
 
     # ------------------------
     # RESPONSE & MESSAGE HANDLERS

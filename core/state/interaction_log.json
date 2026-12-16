@@ -6382,5 +6382,99 @@
     "insight_given": false,
     "insight_acknowledged": false,
     "misjudgment_occurred": false
+  },
+  {
+    "interaction_type": "llm_stream_error",
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "error": "Error code: 404 - [{'error': {'code': 404, 'message': 'This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features and improvements. We recommend you to use the Interactions API (https://aistudio.google.com/docs/get-started).', 'status': 'NOT_FOUND'}}]"
+  },
+  {
+    "timestamp": "2026-12-16T07:28:47.098858",
+    "interaction_type": "conversation",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": false,
+    "directive_strength": "none",
+    "action_completed": false,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": false,
+    "insight_acknowledged": false,
+    "misjudgment_occurred": false
+  },
+  {
+    "timestamp": "2026-12-16T07:30:37.709994",
+    "interaction_type": "conversation",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": false,
+    "directive_strength": "none",
+    "action_completed": false,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": false,
+    "insight_acknowledged": false,
+    "misjudgment_occurred": false
+  },
+  {
+    "interaction_type": "llm_error",
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "error": "Error code: 404 - [{'error': {'code': 404, 'message': 'This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features and improvements. We recommend you to use the Interactions API (https://aistudio.google.com/docs/get-started).', 'status': 'NOT_FOUND'}}]"
+  },
+  {
+    "interaction_type": "llm_fallback",
+    "provider": "magnitude",
+    "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf"
+  },
+  {
+    "interaction_type": "llm_stream_error",
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "error": "Error code: 404 - [{'error': {'code': 404, 'message': 'This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features and improvements. We recommend you to use the Interactions API (https://aistudio.google.com/docs/get-started).', 'status': 'NOT_FOUND'}}]"
+  },
+  {
+    "timestamp": "2026-12-16T07:31:10.797895",
+    "interaction_type": "conversation",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": false,
+    "directive_strength": "none",
+    "action_completed": false,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": false,
+    "insight_acknowledged": false,
+    "misjudgment_occurred": false
+  },
+  {
+    "timestamp": "2026-12-16T07:32:44.705857",
+    "interaction_type": "conversation",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": false,
+    "directive_strength": "none",
+    "action_completed": false,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": false,
+    "insight_acknowledged": false,
+    "misjudgment_occurred": false
+  },
+  {
+    "interaction_type": "llm_error",
+    "provider": "gemini",
+    "model": "gemini-2.5-flash",
+    "error": "Error code: 404 - [{'error': {'code': 404, 'message': 'This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features and improvements. We recommend you to use the Interactions API (https://aistudio.google.com/docs/get-started).', 'status': 'NOT_FOUND'}}]"
+  },
+  {
+    "interaction_type": "llm_fallback",
+    "provider": "magnitude",
+    "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf"
   }
 ]

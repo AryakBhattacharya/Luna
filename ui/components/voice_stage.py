@@ -26,9 +26,10 @@ class VoiceStageWorkspace(QWidget):
     mute_toggled = pyqtSignal(bool)
     settings_requested = pyqtSignal()
 
-    def __init__(self, audio_analyzer: AudioAnalyzer | None = None, parent=None):
+    def __init__(self, audio_analyzer: AudioAnalyzer | None = None, embedded: bool = False, parent=None):
         super().__init__(parent)
         self._voice_output_enabled = True
+        self._embedded = embedded
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 18, 24, 22)
@@ -93,7 +94,7 @@ class VoiceStageWorkspace(QWidget):
         meter_row.addWidget(self.level_bar, 1)
         layout.addLayout(meter_row)
 
-        # Voice Controls
+        # Voice Controls (hidden when embedded above the chat composer bar)
         ctrl_row = QHBoxLayout()
         ctrl_row.setSpacing(12)
         ctrl_row.addStretch()
@@ -116,7 +117,8 @@ class VoiceStageWorkspace(QWidget):
         ctrl_row.addWidget(self.end_btn)
 
         ctrl_row.addStretch()
-        layout.addLayout(ctrl_row)
+        if not self._embedded:
+            layout.addLayout(ctrl_row)
 
         self._meter_timer = QTimer(self)
         self._meter_timer.setInterval(60)

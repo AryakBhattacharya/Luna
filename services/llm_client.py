@@ -3,6 +3,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import httpx
 import psutil
 from openai import OpenAI
@@ -33,7 +34,7 @@ class LLMClient:
             "low_resource_model",
             "hf:mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF/Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf",
         )
-        self.fallback_model = self.model_config.get("fallback_model", "gemini-2.5-flash")
+        self.fallback_model = self.model_config.get("fallback_model", "gemini-3.1-flash-lite")
         self._override_route = None
         self._reasoning_effort_override = None
 
@@ -60,7 +61,8 @@ class LLMClient:
         """Return selectable (provider, model) options from model_config.json."""
         options = [
             {"label": "Auto (Split-Brain)", "provider": None, "model": None},
-            {"label": "Gemini 2.5 Flash (Unified)", "provider": "gemini", "model": "gemini-2.5-flash"},
+            {"label": "Gemini 3.5 Flash (Unified)", "provider": "gemini", "model": "gemini-3.5-flash"},
+            {"label": "Gemini 3.1 Flash Lite (Fast)", "provider": "gemini", "model": "gemini-3.1-flash-lite"},
             {"label": "Gemini 4 Hydrogen (Unified)", "provider": "gemini", "model": "gemini-4-hydrogen"},
             {
                 "label": "Huihui Qwen 3.5 35B-A3B Abliterated (Magnitude)",
@@ -134,13 +136,14 @@ class LLMClient:
         """Return (free_system_ram_mb, free_vram_mb_or_none)."""
         free_ram_mb = psutil.virtual_memory().available / (1024 * 1024)
         free_vram_mb = None
-        try:
-            import torch
-            if torch.cuda.is_available():
-                free_bytes, _ = torch.cuda.mem_get_info()
-                free_vram_mb = free_bytes / (1024 * 1024)
-        except Exception:
-            pass
+        if "torch" in sys.modules:
+            try:
+                torch = sys.modules["torch"]
+                if torch.cuda.is_available():
+                    free_bytes, _ = torch.cuda.mem_get_info()
+                    free_vram_mb = free_bytes / (1024 * 1024)
+            except Exception:
+                pass
         if free_vram_mb is None:
             try:
                 out = subprocess.check_output(

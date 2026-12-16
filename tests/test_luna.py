@@ -36,14 +36,14 @@ class TestLunaCore(unittest.TestCase):
     def test_llm_routing_roles(self):
         client = LLMClient()
         self.assertEqual(client._get_route(role="conversation")[0], "magnitude")
-        self.assertEqual(client._get_route(role="tool")[:2], ("gemini", "gemini-2.5-flash"))
-        self.assertEqual(client._get_route(role="factual")[:2], ("gemini", "gemini-2.5-flash"))
+        self.assertEqual(client._get_route(role="tool")[:2], ("gemini", "gemini-3.1-flash-lite"))
+        self.assertEqual(client._get_route(role="factual")[:2], ("gemini", "gemini-3.1-flash-lite"))
 
         # Pin unified model across all roles
-        client.set_active_model("gemini", "gemini-2.5-flash")
-        self.assertEqual(client._get_route(role="conversation")[:2], ("gemini", "gemini-2.5-flash"))
-        self.assertEqual(client._get_route(role="tool")[:2], ("gemini", "gemini-2.5-flash"))
-        self.assertEqual(client._get_route(role="factual")[:2], ("gemini", "gemini-2.5-flash"))
+        client.set_active_model("gemini", "gemini-3.1-flash-lite")
+        self.assertEqual(client._get_route(role="conversation")[:2], ("gemini", "gemini-3.1-flash-lite"))
+        self.assertEqual(client._get_route(role="tool")[:2], ("gemini", "gemini-3.1-flash-lite"))
+        self.assertEqual(client._get_route(role="factual")[:2], ("gemini", "gemini-3.1-flash-lite"))
 
         # Clear override restores split-brain
         client.set_active_model(None, None)
@@ -59,25 +59,25 @@ class TestLunaCore(unittest.TestCase):
         with patch.object(client, "_is_magnitude_worker_loaded", return_value=False):
             # Plenty of RAM & VRAM -> heavy first, light second, cloud third
             with patch.object(client, "_get_available_memory_mb", return_value=(8000.0, 7500.0)):
-                cands = client._resolve_candidates("magnitude", heavy, "gemini", "gemini-2.5-flash")
-                self.assertEqual(cands, [("magnitude", heavy), ("magnitude", light), ("gemini", "gemini-2.5-flash")])
+                cands = client._resolve_candidates("magnitude", heavy, "gemini", "gemini-3.1-flash-lite")
+                self.assertEqual(cands, [("magnitude", heavy), ("magnitude", light), ("gemini", "gemini-3.1-flash-lite")])
 
             # Low RAM/VRAM for 35B, enough for 9B -> switches to 9B first, cloud fallback
             with patch.object(client, "_get_available_memory_mb", return_value=(2200.0, 5500.0)):
-                cands = client._resolve_candidates("magnitude", heavy, "gemini", "gemini-2.5-flash")
-                self.assertEqual(cands, [("magnitude", light), ("gemini", "gemini-2.5-flash")])
+                cands = client._resolve_candidates("magnitude", heavy, "gemini", "gemini-3.1-flash-lite")
+                self.assertEqual(cands, [("magnitude", light), ("gemini", "gemini-3.1-flash-lite")])
 
             # Critically low RAM/VRAM -> fast fallback directly to Gemini
             with patch.object(client, "_get_available_memory_mb", return_value=(800.0, 2000.0)):
-                cands = client._resolve_candidates("magnitude", heavy, "gemini", "gemini-2.5-flash")
-                self.assertEqual(cands, [("gemini", "gemini-2.5-flash")])
+                cands = client._resolve_candidates("magnitude", heavy, "gemini", "gemini-3.1-flash-lite")
+                self.assertEqual(cands, [("gemini", "gemini-3.1-flash-lite")])
 
     def test_per_session_model_selection(self):
         cm = ConversationManager()
         cm.memory_store = MemoryStore(":memory:")
         s1 = cm.new_chat()
-        cm.set_session_model("gemini", "gemini-2.5-flash")
-        self.assertEqual(cm.llm.get_active_model(), ("gemini", "gemini-2.5-flash"))
+        cm.set_session_model("gemini", "gemini-3.1-flash-lite")
+        self.assertEqual(cm.llm.get_active_model(), ("gemini", "gemini-3.1-flash-lite"))
 
         s2 = cm.new_chat()
         self.assertIsNone(cm.llm.get_active_model())
@@ -88,7 +88,7 @@ class TestLunaCore(unittest.TestCase):
         )
 
         cm.load_session(s1)
-        self.assertEqual(cm.llm.get_active_model(), ("gemini", "gemini-2.5-flash"))
+        self.assertEqual(cm.llm.get_active_model(), ("gemini", "gemini-3.1-flash-lite"))
         cm.load_session(s2)
         self.assertEqual(
             cm.llm.get_active_model(),

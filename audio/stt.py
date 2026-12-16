@@ -29,9 +29,14 @@ class SpeechToText:
         energy_threshold: float = 0.012,
         speaking_speed_grace: float = 0.55,
     ):
-        import torch
+        hw_device = "cpu"
+        try:
+            import ctranslate2
+            if ctranslate2.get_cuda_device_count() > 0:
+                hw_device = "cuda"
+        except Exception:
+            pass
 
-        hw_device = "cuda" if torch.cuda.is_available() else "cpu"
         compute_type = "float16" if hw_device == "cuda" else "int8"
         self.model = WhisperModel(model_size, device=hw_device, compute_type=compute_type)
         self.device = device

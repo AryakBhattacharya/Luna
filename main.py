@@ -25,12 +25,6 @@ def _setup_frozen_logging():
 
 _LOG_FILE = _setup_frozen_logging()
 
-# Import torch before PyQt6 on Windows to avoid c10.dll WinError 1114
-try:
-    import torch  # noqa: F401
-except Exception as _torch_err:
-    print(f"[startup] torch import warning: {_torch_err!r}")
-
 from PyQt6.QtCore import QAbstractNativeEventFilter
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import QApplication
