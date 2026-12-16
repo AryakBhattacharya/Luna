@@ -27,7 +27,7 @@ class SpeechToText:
         device=None,
         vad_threshold: float = 0.45,
         energy_threshold: float = 0.012,
-        speaking_speed_grace: float = 0.55,
+        speaking_speed_grace: float = 0.35,
     ):
         hw_device = "cpu"
         try:
@@ -117,7 +117,7 @@ class SpeechToText:
     def listen(
         self,
         duration: float = 12.0,
-        silence_duration: float = 0.9,
+        silence_duration: float = 0.48,
         energy_threshold: Optional[float] = None,
         on_partial: Optional[Callable[[str], None]] = None,
         on_audio_frame: Optional[Callable[[np.ndarray, int], None]] = None,
@@ -188,9 +188,9 @@ class SpeechToText:
                         chunks.append(mono)
                         silent_blocks += 1
 
-                        # Streaming partial every ~0.65s while user pauses/speaks
+                        # Streaming partial only after >= 1.0s of speech to avoid extra Whisper contention
                         now = time.monotonic()
-                        if on_partial and (now - last_partial_time) >= 0.65 and len(chunks) >= 10:
+                        if on_partial and (now - last_partial_time) >= 1.0 and len(chunks) >= 30:
                             last_partial_time = now
                             partial_audio = np.concatenate(chunks).astype(np.float32)
                             partial = self._transcribe_audio(partial_audio)

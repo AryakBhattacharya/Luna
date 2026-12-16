@@ -76,6 +76,17 @@ class TextToSpeech:
         self._done_event.set()
         self._tts_lock = threading.Lock()
 
+    def warm(self) -> None:
+        """Pre-load the active local TTS model (e.g. Kokoro ONNX) in background."""
+        try:
+            if self.active_profile.engine == "kokoro_onnx":
+                m, v = self._find_kokoro_files()
+                if m and v and self._kokoro is None:
+                    from kokoro_onnx import Kokoro
+                    self._kokoro = Kokoro(m, v)
+        except Exception:
+            pass
+
     @staticmethod
     def _resolve_sample(sample_path: str) -> Optional[str]:
         if not sample_path:

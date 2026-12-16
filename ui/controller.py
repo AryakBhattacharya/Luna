@@ -16,6 +16,7 @@ class UIController:
         self.manager = ConversationManager()
         self._stt = None
         self._tts = None
+        self._voice_lock = __import__("threading").Lock()
         self.audio_analyzer = AudioAnalyzer(smoothing=0.35)
         self._active_tts_session = None
         self._interrupted_speech = ""
@@ -23,13 +24,23 @@ class UIController:
         self.continuous_listening_enabled = False
         self.voice_output_enabled = True
 
+    def is_voice_ready(self) -> bool:
+        return self._stt is not None and self._tts is not None
+
     def _ensure_voice(self):
-        if self._stt is None:
-            from audio.stt import SpeechToText
-            self._stt = SpeechToText()
-        if self._tts is None:
-            from audio.tts import TextToSpeech
-            self._tts = TextToSpeech()
+        with self._voice_lock:
+            if self._stt is None:
+                from audio.stt import SpeechToText
+                self._stt = SpeechToText()
+            if self._tts is None:
+                from audio.tts import TextToSpeech
+                self._tts = TextToSpeech()
+                self._tts.warm()
+
+    def warm_voice_async(self):
+        """Pre-load STT + Kokoro TTS in the background so first voice turn is instant."""
+        import threading
+        threading.Thread(target=self._ensure_voice, daemon=True).start()
 
     def new_chat(self) -> str:
         return self.manager.new_chat()
@@ -247,7 +258,15 @@ class UIController:
                 on_chunk(delta)
             sentence_buf.append(delta)
             joined = "".join(sentence_buf)
-            parts = re.split(r"(?<=[.!?])\s+", joined)
+
+            # For the very first spoken chunk, flush on clause boundaries (>= 3 words)
+            # so TTS synthesis overlaps with LLM streaming!
+            split_pat = (
+                r"(?<=[.!?,;:—])\s+"
+                if (not spoke_any and len(joined.split()) >= 4)
+                else r"(?<=[.!?])\s+"
+            )
+            parts = re.split(split_pat, joined)
             if len(parts) > 1:
                 for complete in parts[:-1]:
                     clean = re.sub(r"\[[a-zA-Z_]+(?::[a-zA-Z_]+)?\]\s*", "", complete).strip()

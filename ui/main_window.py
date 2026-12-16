@@ -33,7 +33,7 @@ from ui.components.workspaces import (
     HomeWorkspace, AgentsWorkspace, WorkflowsWorkspace, KnowledgeWorkspace,
     ToolsWorkspace, ResearchWorkspace, RunsWorkspace, SettingsWorkspace
 )
-from ui.worker import Worker, VoiceWorker, WakeWordWorker, ProactiveReminderWorker, MediaJobWorker
+from ui.worker import Worker, VoiceWorker, VoiceWarmupWorker, WakeWordWorker, ProactiveReminderWorker, MediaJobWorker
 
 
 class ResponsiveStack(QStackedWidget):
@@ -1426,7 +1426,6 @@ class MainWindow(QWidget):
         self.navigate_to("chat")
         self.center_stack.setCurrentIndex(2)
         self.voice_stage_ws.set_stage_active(True)
-        self.voice_stage_ws.set_orb_state(OrbState.LISTENING, "Listening")
         self.voice_mode_btn.setText("✕")
         self.voice_mode_btn.setToolTip("End Voice")
         self.voice_mode_btn.setStyleSheet(
@@ -1436,6 +1435,24 @@ class MainWindow(QWidget):
         self.input.setPlaceholderText("Type or speak...")
         self._active_voice_conversation = True
         self._silence_streak = 0
+
+        if self.controller.is_voice_ready():
+            self.voice_stage_ws.set_orb_state(OrbState.LISTENING, "Listening")
+            self.handle_voice()
+        else:
+            self.voice_stage_ws.set_orb_state(OrbState.TRANSCRIBING, "Loading voice...")
+            self.voice_stage_ws.set_user_caption("")
+            self.voice_stage_ws.set_luna_caption("Loading voice engine...")
+            self._set_status("Loading voice engine...")
+            self._voice_warmup_worker = VoiceWarmupWorker(self.controller)
+            self._voice_warmup_worker.finished.connect(self._on_voice_warmup_finished)
+            self._voice_warmup_worker.start()
+
+    def _on_voice_warmup_finished(self):
+        if not self._active_voice_conversation or self.center_stack.currentIndex() != 2:
+            return
+        self.voice_stage_ws.set_orb_state(OrbState.LISTENING, "Listening")
+        self.voice_stage_ws.set_luna_caption("Listening...")
         self.handle_voice()
 
     def _exit_voice_mode(self):
