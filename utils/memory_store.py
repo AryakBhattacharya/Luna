@@ -430,6 +430,64 @@ class MemoryStore:
             return ""
         return "User Profile & Memory:\n" + "\n".join(lines)
 
+    def get_filtered_profile_summary(
+        self,
+        user_input: str = "",
+        include_personal_background: bool = False,
+        include_relevant_facts: bool = False,
+        include_all_facts: bool = False,
+        max_facts: int = 15,
+    ) -> str:
+        """
+        Return a relevance-filtered profile summary.
+        Silent interaction preferences (style, custom instructions, name/nickname)
+        are always available; personal background and learned facts are included
+        only when relevant to the current request.
+        """
+        profile = self.get_profile()
+        lines = []
+        core_fields = {
+            "name": "Name",
+            "nickname": "Nickname",
+            "response_style": "Preferred Style/Tone (apply silently)",
+            "custom_instructions": "Custom Instructions (apply silently)",
+        }
+        background_fields = {
+            "email": "Email",
+            "role": "Role/Occupation",
+            "goals": "Key Goals",
+            "working_hours": "Working Hours/Timezone",
+        }
+        for key, label in core_fields.items():
+            val = profile.get(key, "").strip()
+            if val:
+                lines.append(f"- {label}: {val}")
+
+        if include_personal_background:
+            for key, label in background_fields.items():
+                val = profile.get(key, "").strip()
+                if val:
+                    lines.append(f"- {label}: {val}")
+
+        if include_relevant_facts or include_all_facts:
+            facts = self.get_facts_detailed()[:max_facts]
+            if facts:
+                if include_all_facts or not user_input.strip():
+                    selected = facts
+                else:
+                    q_tokens = set(self._tokenize(user_input))
+                    selected = [
+                        f for f in facts
+                        if len(q_tokens & set(self._tokenize(f"{f['key']} {f['value']}"))) >= 1
+                    ]
+                if selected:
+                    fact_strs = [f"{f['key']}={f['value']}" for f in selected]
+                    lines.append("- Relevant Facts: " + "; ".join(fact_strs))
+
+        if not lines:
+            return ""
+        return "User Profile & Preferences:\n" + "\n".join(lines)
+
     def add_linked_directory(self, path: str, label: str = ""):
         norm = os.path.abspath(os.path.expanduser(path.strip()))
         lbl = (label or os.path.basename(norm) or norm).strip()
@@ -630,6 +688,7 @@ class MemoryStore:
         query: str,
         session_id: str = None,
         limit: int = 5,
+        min_score: float = 0.22,
     ) -> str:
         """
         Hybrid retrieval:
@@ -707,7 +766,7 @@ class MemoryStore:
         seen_texts = set()
         selected = []
         for score, line in candidates:
-            if score < 0.22:
+            if score < min_score:
                 continue
             key = line.lower()[:80]
             if key in seen_texts:

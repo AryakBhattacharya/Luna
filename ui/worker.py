@@ -60,15 +60,19 @@ class Worker(QThread, _AgentWorkerMixin):
 class VoiceWarmupWorker(QThread):
     """Loads STT and TTS models on demand when Voice Mode is activated."""
 
-    finished = pyqtSignal()
+    finished = pyqtSignal(str)
 
     def __init__(self, controller):
         super().__init__()
         self.controller = controller
 
     def run(self):
-        self.controller._ensure_voice()
-        self.finished.emit()
+        err = ""
+        try:
+            self.controller._ensure_voice()
+        except Exception as exc:
+            err = str(exc)
+        self.finished.emit(err)
 
 
 class VoiceWorker(QThread, _AgentWorkerMixin):

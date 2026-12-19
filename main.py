@@ -25,6 +25,14 @@ def _setup_frozen_logging():
 
 _LOG_FILE = _setup_frozen_logging()
 
+# Load torch before PyQt6 on Windows to prevent c10.dll WinError 1114
+# when voice/STT (ctranslate2/faster_whisper) initializes later.
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+try:
+    import torch  # noqa: F401
+except Exception:
+    pass
+
 from PyQt6.QtCore import QAbstractNativeEventFilter
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import QApplication

@@ -372,11 +372,19 @@ class MainWindow(QWidget):
         QShortcut(QKeySequence("Ctrl+U"), self, activated=self.attach_file)
         self.main_stack.addWidget(self.home_ws)
 
-        # 1: Chat
+        # 1: Chat (contains regular chat view at index 0, dedicated voice mode at index 1)
         chat_pane = QWidget()
         chat_pane_layout = QVBoxLayout(chat_pane)
-        chat_pane_layout.setContentsMargins(16, 12, 16, 14)
-        chat_pane_layout.setSpacing(10)
+        chat_pane_layout.setContentsMargins(0, 0, 0, 0)
+        chat_pane_layout.setSpacing(0)
+
+        self.chat_mode_stack = QStackedWidget()
+        chat_pane_layout.addWidget(self.chat_mode_stack, 1)
+
+        self.chat_regular_widget = QWidget()
+        chat_regular_layout = QVBoxLayout(self.chat_regular_widget)
+        chat_regular_layout.setContentsMargins(16, 12, 16, 14)
+        chat_regular_layout.setSpacing(10)
 
         chat_top = QHBoxLayout()
         self.chat_model_top_btn = QPushButton(self._active_model_label())
@@ -389,7 +397,7 @@ class MainWindow(QWidget):
         self.new_chat_top_btn.clicked.connect(self.start_new_chat)
         chat_top.addWidget(self.new_chat_top_btn)
         chat_top.addStretch()
-        chat_pane_layout.addLayout(chat_top)
+        chat_regular_layout.addLayout(chat_top)
 
         self.center_stack = ResponsiveStack()
 
@@ -421,23 +429,8 @@ class MainWindow(QWidget):
         self.scroll.setWidget(self.chat_container)
         self.center_stack.addWidget(self.scroll)
 
-        # Embedded Voice Stage (center_stack index 2)
-        self.voice_stage_ws = VoiceStageWorkspace(
-            audio_analyzer=self.controller.audio_analyzer,
-            embedded=True,
-            parent=self,
-        )
-        self.voice_stage_ws.set_voice_profile_name(
-            self.controller.get_voice_settings()[0].replace("profile:", "")
-        )
-        self.voice_stage_ws.talk_requested.connect(self._on_voice_stage_talk)
-        self.voice_stage_ws.stop_requested.connect(self._exit_voice_mode)
-        self.voice_stage_ws.mute_toggled.connect(self._on_voice_mute_toggled)
-        self.voice_stage_ws.settings_requested.connect(lambda: self.open_settings(initial_tab=0))
-        self.center_stack.addWidget(self.voice_stage_ws)
-
         self.center_stack.setCurrentIndex(0)
-        chat_pane_layout.addWidget(self.center_stack, 1)
+        chat_regular_layout.addWidget(self.center_stack, 1)
 
         composer = QFrame()
         composer.setObjectName("composerBox")
@@ -519,7 +512,28 @@ class MainWindow(QWidget):
 
         self.input.returnPressed.connect(self.handle_text)
         comp_layout.addLayout(toolbar)
-        chat_pane_layout.addWidget(composer)
+        chat_regular_layout.addWidget(composer)
+        self.chat_mode_stack.addWidget(self.chat_regular_widget)
+
+        # Dedicated Full Voice Mode Workspace (chat_mode_stack index 1)
+        cc_pref = self._load_voice_cc_preference()
+        self.voice_stage_ws = VoiceStageWorkspace(
+            audio_analyzer=self.controller.audio_analyzer,
+            embedded=False,
+            cc_enabled=cc_pref,
+            parent=self,
+        )
+        self.voice_stage_ws.set_voice_profile_name(
+            self.controller.get_voice_settings()[0].replace("profile:", "")
+        )
+        self.voice_stage_ws.talk_requested.connect(self._on_voice_stage_talk)
+        self.voice_stage_ws.stop_requested.connect(self._exit_voice_mode)
+        self.voice_stage_ws.mute_toggled.connect(self._on_voice_mute_toggled)
+        self.voice_stage_ws.cc_toggled.connect(self._on_voice_cc_toggled)
+        self.voice_stage_ws.settings_requested.connect(lambda: self.open_settings(initial_tab=0))
+        self.chat_mode_stack.addWidget(self.voice_stage_ws)
+        self.chat_mode_stack.setCurrentIndex(0)
+
         self.main_stack.addWidget(chat_pane)
 
         # 2: Evolution Dashboard
@@ -597,7 +611,7 @@ class MainWindow(QWidget):
         self._settings_store.setValue("last_workspace", key)
         if hasattr(self, "voice_stage_ws"):
             self.voice_stage_ws.set_stage_active(
-                key == "chat" and self.center_stack.currentIndex() == 2
+                key == "chat" and self.is_voice_mode_active()
             )
         if key == "knowledge":
             self.knowledge_ws.refresh()
@@ -1416,23 +1430,35 @@ class MainWindow(QWidget):
         self.voice_worker.finished.connect(self.on_voice_response)
         self.voice_worker.start()
 
+    def is_voice_mode_active(self) -> bool:
+        return hasattr(self, "chat_mode_stack") and self.chat_mode_stack.currentIndex() == 1
+
+    def _load_voice_cc_preference(self) -> bool:
+        val = self._settings_store.value("voice/closed_captions_enabled", True)
+        if isinstance(val, bool):
+            return val
+        return str(val).strip().lower() not in ("false", "0", "no", "off")
+
+    def _on_voice_cc_toggled(self, enabled: bool):
+        self._settings_store.setValue("voice/closed_captions_enabled", bool(enabled))
+
     def _toggle_voice_mode(self):
-        if self.center_stack.currentIndex() == 2 or self._active_voice_conversation:
+        if self.is_voice_mode_active() or self._active_voice_conversation:
             self._exit_voice_mode()
         else:
             self._enter_voice_mode()
 
     def _enter_voice_mode(self):
         self.navigate_to("chat")
-        self.center_stack.setCurrentIndex(2)
+        self.chat_mode_stack.setCurrentIndex(1)
+        self.voice_stage_ws.set_cc_enabled(self._load_voice_cc_preference())
         self.voice_stage_ws.set_stage_active(True)
         self.voice_mode_btn.setText("✕")
-        self.voice_mode_btn.setToolTip("End Voice")
+        self.voice_mode_btn.setToolTip("Exit Voice Mode")
         self.voice_mode_btn.setStyleSheet(
             "QPushButton { background-color: #FB7185; color: #080A12; border-radius: 15px; font-weight: 700; }"
             "QPushButton:hover { background-color: #FDA4AF; }"
         )
-        self.input.setPlaceholderText("Type or speak...")
         self._active_voice_conversation = True
         self._silence_streak = 0
 
@@ -1448,8 +1474,14 @@ class MainWindow(QWidget):
             self._voice_warmup_worker.finished.connect(self._on_voice_warmup_finished)
             self._voice_warmup_worker.start()
 
-    def _on_voice_warmup_finished(self):
-        if not self._active_voice_conversation or self.center_stack.currentIndex() != 2:
+    def _on_voice_warmup_finished(self, err: str = ""):
+        if not self._active_voice_conversation or not self.is_voice_mode_active():
+            return
+        if err:
+            self._active_voice_conversation = False
+            self.voice_stage_ws.set_orb_state(OrbState.ERROR, "Error")
+            self.voice_stage_ws.set_luna_caption(f"Voice engine error: {err}")
+            self._set_status("Voice Error")
             return
         self.voice_stage_ws.set_orb_state(OrbState.LISTENING, "Listening")
         self.voice_stage_ws.set_luna_caption("Listening...")
@@ -1458,10 +1490,12 @@ class MainWindow(QWidget):
     def _exit_voice_mode(self):
         if self._is_processing or self._active_voice_conversation:
             self.cancel_processing()
+        self._active_voice_conversation = False
         self.voice_stage_ws.set_stage_active(False)
         self.voice_stage_ws.set_orb_state(OrbState.IDLE, "Idle")
         has_msgs = self.chat_layout.count() > 1
         self.center_stack.setCurrentIndex(1 if has_msgs else 0)
+        self.chat_mode_stack.setCurrentIndex(0)
         self.voice_mode_btn.setText("✦")
         self.voice_mode_btn.setToolTip("Start Voice")
         self.voice_mode_btn.setStyleSheet(
@@ -1605,7 +1639,7 @@ class MainWindow(QWidget):
         if self._in_tray_mode():
             self.wake_worker.resume()
         self._set_status("Idle")
-        if hasattr(self, "voice_stage_ws") and self.center_stack.currentIndex() == 2:
+        if hasattr(self, "voice_stage_ws") and self.is_voice_mode_active():
             self._exit_voice_mode()
 
     # ------------------------

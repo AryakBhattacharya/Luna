@@ -237,6 +237,7 @@ class DynamicStateManager:
         self,
         evolution_state: Dict[str, Any],
         pattern_insights: Optional[List[str]] = None,
+        include_topic_context: bool = True,
     ) -> str:
         """
         Translate EvolutionEngine statistics, PatternInterpreter insights, and
@@ -300,12 +301,13 @@ class DynamicStateManager:
                 f"tone={s.current_tone}, curiosity={s.curiosity_level:.2f}, "
                 f"engagement={s.engagement_level:.2f}, intent={s.interaction_intent}."
             )
-            if s.active_topic:
-                lines.append(f"- Active topic in focus: {s.active_topic}")
-            if s.pending_follow_up:
-                lines.append(f"- Relevant open thread (mention only if natural): {s.pending_follow_up}")
-            if s.recent_observations:
-                lines.append("- Recent companion observations: " + " | ".join(s.recent_observations[-2:]))
+            if include_topic_context:
+                if s.active_topic:
+                    lines.append(f"- Active topic in focus: {s.active_topic}")
+                if s.pending_follow_up:
+                    lines.append(f"- Relevant open thread (mention only if natural): {s.pending_follow_up}")
+                if s.recent_observations:
+                    lines.append("- Recent companion observations: " + " | ".join(s.recent_observations[-2:]))
             if proactive:
                 lines.append("- Proactivity is earned: you may ask meaningful follow-up questions when the moment fits.")
 

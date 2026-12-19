@@ -12,6 +12,7 @@ from engine.cognitive_engine import (
     SurfaceLayer,
     parse_speech_segments,
 )
+from engine.context_filter import ContextRelevanceFilter
 from engine.dynamic_state import DynamicStateManager
 from engine.evolution_engine import EvolutionEngine
 from engine.pattern_interpreter import PatternInterpreter
@@ -501,9 +502,16 @@ class ConversationManager:
         loc_str = f"{loc.get('city', '')}, {loc.get('region', '')}, {loc.get('country', '')}".strip(", ")
         return f"User Location: {loc_str}" if loc_str else ""
 
-    def _get_memories_block(self, user_input: str) -> str:
+    def _get_memories_block(self, user_input: str, min_score: float = 0.22) -> str:
         if hasattr(self.memory_store, "retrieve_relevant_memories"):
             try:
+                return self.memory_store.retrieve_relevant_memories(
+                    user_input,
+                    session_id=self.current_session_id,
+                    limit=5,
+                    min_score=min_score,
+                )
+            except TypeError:
                 return self.memory_store.retrieve_relevant_memories(
                     user_input,
                     session_id=self.current_session_id,
@@ -522,21 +530,48 @@ class ConversationManager:
     ) -> list:
         core_identity = self._load_file("core/persona/core_identity.txt")
         insights = PatternInterpreter.interpret(self.pattern_memory)
+        decision = ContextRelevanceFilter.assess(
+            user_input=user_input,
+            history=self.history,
+            memory_store=self.memory_store,
+            session_id=self.current_session_id,
+        )
+        include_topic_ctx = decision.should_retrieve_memories or (
+            len(self.history) > 0 and decision.intent_mode != "standalone_general"
+        )
         directives = self.dynamic_state_manager.build_behavioral_directives(
             evolution_state=self.state,
             pattern_insights=insights,
+            include_topic_context=include_topic_ctx,
         )
+        memories_block = (
+            self._get_memories_block(user_input, min_score=decision.min_memory_score)
+            if decision.should_retrieve_memories
+            else ""
+        )
+        location_context = self._get_location_context() if decision.include_location else ""
+        if hasattr(self.memory_store, "get_filtered_profile_summary"):
+            profile_summary = self.memory_store.get_filtered_profile_summary(
+                user_input=user_input,
+                include_personal_background=decision.include_personal_background,
+                include_relevant_facts=decision.include_relevant_facts,
+                include_all_facts=decision.include_all_facts,
+            )
+        else:
+            profile_summary = self.memory_store.get_profile_summary()
+
         return self.deep_layer.build_messages(
             core_identity=core_identity,
             behavioral_directives=directives,
             history=self.history,
             user_input=user_input,
-            memories_block=self._get_memories_block(user_input),
-            location_context=self._get_location_context(),
-            profile_summary=self.memory_store.get_profile_summary(),
+            memories_block=memories_block,
+            location_context=location_context,
+            profile_summary=profile_summary,
             voice_mode=voice_mode,
             surface_blurt=surface_blurt,
             interrupted_speech=interrupted_speech,
+            ambiguous_reference=decision.ambiguous_clarification_hint,
         )
 
     def _build_conversation_prompt(self):

@@ -288,6 +288,7 @@ class DeepLayer:
         voice_mode: bool = False,
         surface_blurt: str = "",
         interrupted_speech: str = "",
+        ambiguous_reference: bool = False,
     ) -> List[Dict[str, str]]:
         sections: List[str] = [
             core_identity.strip(),
@@ -301,6 +302,13 @@ class DeepLayer:
                 "- You may optionally prefix sentences with a normalized emotion tag like "
                 "[casual:curious], [warm:caring], [serious:skeptical], or [casual:amused] "
                 "to guide voice delivery, or write plain natural prose."
+            ),
+            (
+                "Context Utilization Rules:\n"
+                "- Interpret the user's latest message as the primary intent and answer what was actually asked.\n"
+                "- Never introduce the user's profession, academic background, projects, or personal analogies unless directly relevant to the current question.\n"
+                "- Apply remembered preferences silently without announcing that you remember them.\n"
+                "- If a request is genuinely ambiguous with no prior context, ask a concise clarifying question instead of guessing."
             ),
         ]
 
@@ -337,6 +345,12 @@ class DeepLayer:
                 f"Interruption Context:\n"
                 f"You were mid-response saying: \"...{interrupted_speech}\" when the user interrupted you.\n"
                 "Acknowledge or pivot naturally to what the user just said without restarting your old answer."
+            )
+        if ambiguous_reference:
+            sections.append(
+                "Ambiguity Note:\n"
+                "The user's message contains an unresolved reference (such as 'these', 'those', or 'that') "
+                "with no prior context in this conversation. Ask a brief, direct clarifying question instead of guessing."
             )
 
         system_prompt = "\n\n".join(s for s in sections if s)

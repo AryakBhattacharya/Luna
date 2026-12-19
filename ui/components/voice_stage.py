@@ -24,20 +24,34 @@ class VoiceStageWorkspace(QWidget):
     talk_requested = pyqtSignal()
     stop_requested = pyqtSignal()
     mute_toggled = pyqtSignal(bool)
+    cc_toggled = pyqtSignal(bool)
     settings_requested = pyqtSignal()
 
-    def __init__(self, audio_analyzer: AudioAnalyzer | None = None, embedded: bool = False, parent=None):
+    def __init__(
+        self,
+        audio_analyzer: AudioAnalyzer | None = None,
+        embedded: bool = False,
+        cc_enabled: bool = True,
+        parent=None,
+    ):
         super().__init__(parent)
         self._voice_output_enabled = True
         self._embedded = embedded
+        self._cc_enabled = bool(cc_enabled)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 18, 24, 22)
         layout.setSpacing(14)
 
-        # Header row: State pill + Active Voice Profile
+        # Header row: Back to Chat + State pill + Active Voice Profile + CC Toggle + Voice Settings
         hdr = QHBoxLayout()
         hdr.setSpacing(10)
+
+        self.back_btn = QPushButton("← Back to Chat")
+        self.back_btn.setObjectName("secondaryBtn")
+        self.back_btn.setToolTip("Exit Voice Mode and return to chat")
+        self.back_btn.clicked.connect(self.stop_requested.emit)
+        hdr.addWidget(self.back_btn)
 
         self.state_pill = QLabel("Idle")
         self.state_pill.setObjectName("statusBadge")
@@ -51,6 +65,14 @@ class VoiceStageWorkspace(QWidget):
         hdr.addWidget(self.voice_profile_lbl)
         hdr.addStretch()
 
+        self.cc_btn = QPushButton("CC")
+        self.cc_btn.setObjectName("secondaryBtn")
+        self.cc_btn.setCheckable(True)
+        self.cc_btn.setChecked(self._cc_enabled)
+        self.cc_btn.setToolTip("Toggle Closed Captions")
+        self.cc_btn.clicked.connect(self._on_cc_clicked)
+        hdr.addWidget(self.cc_btn)
+
         self.voice_settings_btn = QPushButton("Voice Settings")
         self.voice_settings_btn.setObjectName("secondaryBtn")
         self.voice_settings_btn.clicked.connect(self.settings_requested.emit)
@@ -62,9 +84,9 @@ class VoiceStageWorkspace(QWidget):
         layout.addWidget(self.orb, 1)
 
         # Live Transcription & Speech Captions
-        caption_card = QFrame()
-        caption_card.setObjectName("composerBox")
-        cap_l = QVBoxLayout(caption_card)
+        self.caption_card = QFrame()
+        self.caption_card.setObjectName("composerBox")
+        cap_l = QVBoxLayout(self.caption_card)
         cap_l.setContentsMargins(16, 12, 16, 12)
         cap_l.setSpacing(6)
 
@@ -77,7 +99,9 @@ class VoiceStageWorkspace(QWidget):
         self.luna_caption_lbl.setWordWrap(True)
         self.luna_caption_lbl.setStyleSheet("font-size: 10.5pt; font-weight: 500; background: transparent;")
         cap_l.addWidget(self.luna_caption_lbl)
-        layout.addWidget(caption_card)
+        self.caption_card.setVisible(self._cc_enabled)
+        layout.addWidget(self.caption_card)
+        self._apply_cc_button_style()
 
         # Subtle Audio Activity Indicator
         meter_row = QHBoxLayout()
@@ -148,6 +172,31 @@ class VoiceStageWorkspace(QWidget):
 
     def append_luna_caption(self, delta: str) -> None:
         self.luna_caption_lbl.setText(self.luna_caption_lbl.text() + delta)
+
+    def set_cc_enabled(self, enabled: bool) -> None:
+        self._cc_enabled = bool(enabled)
+        self.cc_btn.blockSignals(True)
+        self.cc_btn.setChecked(self._cc_enabled)
+        self.cc_btn.blockSignals(False)
+        self.caption_card.setVisible(self._cc_enabled)
+        self._apply_cc_button_style()
+
+    def is_cc_enabled(self) -> bool:
+        return self._cc_enabled
+
+    def _on_cc_clicked(self, checked: bool) -> None:
+        self.set_cc_enabled(checked)
+        self.cc_toggled.emit(self._cc_enabled)
+
+    def _apply_cc_button_style(self) -> None:
+        if self._cc_enabled:
+            self.cc_btn.setText("CC On")
+            self.cc_btn.setStyleSheet(
+                "QPushButton { border: 1px solid #A78BFA; color: #F4F3FA; font-weight: 600; }"
+            )
+        else:
+            self.cc_btn.setText("CC Off")
+            self.cc_btn.setStyleSheet("")
 
     def _on_mute_clicked(self, checked: bool) -> None:
         self._voice_output_enabled = checked
