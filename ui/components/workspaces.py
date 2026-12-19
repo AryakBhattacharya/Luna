@@ -218,6 +218,9 @@ class HomeWorkspace(QWidget):
         outer.addWidget(_make_scroll_page(content))
 
     def _relayout_cards(self, cols: int):
+        if getattr(self, "_last_home_cols", None) == cols:
+            return
+        self._last_home_cols = cols
         while self.cards_grid.count():
             self.cards_grid.takeAt(0)
         for i, card in enumerate(self._launch_cards):
@@ -614,9 +617,13 @@ class ToolsWorkspace(QWidget):
     def _set_filter(self, cat: str):
         self._filter = cat
         cols = 3 if self.width() >= 760 else (2 if self.width() >= 480 else 1)
+        self._last_tools_cols = None
         self._rebuild_grid(cols)
 
     def _rebuild_grid(self, cols: int):
+        if getattr(self, "_last_tools_cols", None) == cols:
+            return
+        self._last_tools_cols = cols
         while self.grid.count():
             item = self.grid.takeAt(0)
             if item.widget():

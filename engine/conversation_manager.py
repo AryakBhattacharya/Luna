@@ -536,9 +536,7 @@ class ConversationManager:
             memory_store=self.memory_store,
             session_id=self.current_session_id,
         )
-        include_topic_ctx = decision.should_retrieve_memories or (
-            len(self.history) > 0 and decision.intent_mode != "standalone_general"
-        )
+        include_topic_ctx = bool(decision.should_retrieve_memories) and not decision.correction_mode
         directives = self.dynamic_state_manager.build_behavioral_directives(
             evolution_state=self.state,
             pattern_insights=insights,
@@ -572,6 +570,7 @@ class ConversationManager:
             surface_blurt=surface_blurt,
             interrupted_speech=interrupted_speech,
             ambiguous_reference=decision.ambiguous_clarification_hint,
+            correction_mode=decision.correction_mode,
         )
 
     def _build_conversation_prompt(self):
@@ -580,15 +579,19 @@ class ConversationManager:
         directives = self.dynamic_state_manager.build_behavioral_directives(
             evolution_state=self.state,
             pattern_insights=insights,
+            include_topic_context=False,
         )
-        location_context = self._get_location_context()
-        profile_summary = self.memory_store.get_profile_summary()
+        if hasattr(self.memory_store, "get_filtered_profile_summary"):
+            profile_summary = self.memory_store.get_filtered_profile_summary(
+                include_personal_background=False,
+            )
+        else:
+            profile_summary = self.memory_store.get_profile_summary()
         return (
             f"{core_identity}\n\n"
             f"{directives}\n"
-            "- Keep replies concise (1-3 sentences for voice), natural, and in-character.\n"
+            "- Answer what was asked cleanly and proportionally; stop once answered.\n"
             "- Never use generic customer-service phrasing.\n"
-            f"{location_context}\n"
             f"{profile_summary}"
         ).strip()
 

@@ -289,26 +289,28 @@ class DeepLayer:
         surface_blurt: str = "",
         interrupted_speech: str = "",
         ambiguous_reference: bool = False,
+        correction_mode: bool = False,
     ) -> List[Dict[str, str]]:
         sections: List[str] = [
             core_identity.strip(),
             behavioral_directives.strip(),
             (
                 "Companion Conversational Principles:\n"
-                "- Be lively, observant, emotionally perceptive, and authentic.\n"
-                "- Express curiosity, amusement, concern, or independent opinions naturally.\n"
-                "- Disagree calmly or challenge assumptions when warranted; never be sycophantic.\n"
+                "- Be natural, observant, warm without over-enthusiasm, and authentic.\n"
+                "- Let personality shape your tone and phrasing—never use it as an excuse to add unrelated content.\n"
                 "- Never use generic customer-service phrasing.\n"
                 "- You may optionally prefix sentences with a normalized emotion tag like "
                 "[casual:curious], [warm:caring], [serious:skeptical], or [casual:amused] "
                 "to guide voice delivery, or write plain natural prose."
             ),
             (
-                "Context Utilization Rules:\n"
-                "- Interpret the user's latest message as the primary intent and answer what was actually asked.\n"
-                "- Never introduce the user's profession, academic background, projects, or personal analogies unless directly relevant to the current question.\n"
-                "- Apply remembered preferences silently without announcing that you remember them.\n"
-                "- If a request is genuinely ambiguous with no prior context, ask a concise clarifying question instead of guessing."
+                "Response Discipline & Context Rules:\n"
+                "- Answer what was actually asked; let the user's latest message set the scope.\n"
+                "- Match length to complexity: give direct answers to simple factual questions, and thorough depth to technical or complex ones.\n"
+                "- Stop once the question is answered. Do not end every reply with a follow-up question or forced reflection.\n"
+                "- Never force metaphors, analogies, or connections to the user's profession, projects, or personal background.\n"
+                "- Never describe your internal reasoning, response structure, or why you phrased something a certain way unless asked.\n"
+                "- Apply remembered preferences silently without announcing that you remember them."
             ),
         ]
 
@@ -325,7 +327,7 @@ class DeepLayer:
         else:
             sections.append(
                 "Text Delivery Note:\n"
-                "- You are in text chat (voice off); respond at whatever natural length the topic deserves."
+                "- You are in text chat (voice off); match response length to the question—brief for simple queries, detailed when technical depth is needed."
             )
 
         if location_context:
@@ -351,6 +353,13 @@ class DeepLayer:
                 "Ambiguity Note:\n"
                 "The user's message contains an unresolved reference (such as 'these', 'those', or 'that') "
                 "with no prior context in this conversation. Ask a brief, direct clarifying question instead of guessing."
+            )
+        if correction_mode:
+            sections.append(
+                "Correction Handling:\n"
+                "The user is pointing out an irrelevant or off-topic part of your previous reply. "
+                "Briefly and directly acknowledge the mistake without defending it, lecturing, or explaining internal layers, "
+                "and give the straightforward answer or clarification."
             )
 
         system_prompt = "\n\n".join(s for s in sections if s)

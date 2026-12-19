@@ -32,6 +32,19 @@ _CONTINUATION_RE = re.compile(
     re.IGNORECASE,
 )
 
+_USER_CORRECTION_RE = re.compile(
+    r"\b("
+    r"why are you (suddenly )?(asking|talking|bringing)|"
+    r"why did you (ask|say|bring|mention)|"
+    r"what kind of reply|what did you mean by|"
+    r"that'?s (completely )?(unrelated|irrelevant|off[- ]?topic)|"
+    r"completely unrelated|off[- ]?topic|"
+    r"just answer (the|my) question|stick to the question|"
+    r"you'?re overcomplicating|stop (assuming|connecting)"
+    r")\b",
+    re.IGNORECASE,
+)
+
 _LOCATION_QUERY_RE = re.compile(
     r"\b("
     r"weather|forecast|temperature|nearby|near me|around here|"
@@ -96,6 +109,7 @@ class ContextDecision:
     include_location: bool
     ambiguous_clarification_hint: bool
     reason: str
+    correction_mode: bool = False
 
 
 class ContextRelevanceFilter:
@@ -119,7 +133,23 @@ class ContextRelevanceFilter:
         explicit_memory = bool(_EXPLICIT_MEMORY_RE.search(text))
         personal_query = bool(_PERSONAL_QUERY_RE.search(text))
         continuation = bool(_CONTINUATION_RE.search(text))
+        user_correction = bool(_USER_CORRECTION_RE.search(text))
         include_location = bool(_LOCATION_QUERY_RE.search(text))
+
+        # 0. User is pointing out an irrelevant or off-topic reply
+        if user_correction and not personal_query:
+            return ContextDecision(
+                intent_mode="user_correction",
+                should_retrieve_memories=False,
+                min_memory_score=1.0,
+                include_personal_background=False,
+                include_relevant_facts=False,
+                include_all_facts=False,
+                include_location=False,
+                ambiguous_clarification_hint=False,
+                correction_mode=True,
+                reason="User pointed out an irrelevant/off-topic reply; acknowledge briefly and correct without defending.",
+            )
 
         # Check if query meaningfully overlaps with stored profile role/goals/facts
         q_tokens = _meaningful_tokens(text)

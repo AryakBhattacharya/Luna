@@ -281,7 +281,7 @@ class DynamicStateManager:
                 )
             else:
                 lines.append(
-                    "- Assertiveness is light: prioritize curiosity, questions, and collaborative exploration over directives."
+                    "- Assertiveness is light: be natural, grounded, and direct without forcing follow-up questions."
                 )
 
             # Resistance -> willingness to challenge vs. warmth recovery
@@ -292,7 +292,7 @@ class DynamicStateManager:
                 )
             else:
                 lines.append(
-                    "- Feel free to disagree naturally or challenge weak assumptions when you have a distinct perspective."
+                    "- Share an independent perspective or challenge weak assumptions only when directly relevant."
                 )
 
             # Transient Dynamic State
@@ -308,8 +308,8 @@ class DynamicStateManager:
                     lines.append(f"- Relevant open thread (mention only if natural): {s.pending_follow_up}")
                 if s.recent_observations:
                     lines.append("- Recent companion observations: " + " | ".join(s.recent_observations[-2:]))
-            if proactive:
-                lines.append("- Proactivity is earned: you may ask meaningful follow-up questions when the moment fits.")
+                if proactive:
+                    lines.append("- Only ask a follow-up question if clarification is needed or the topic naturally invites continuation.")
 
             if pattern_insights:
                 lines.append("- Observed user patterns: " + "; ".join(pattern_insights))

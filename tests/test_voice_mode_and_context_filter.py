@@ -191,6 +191,56 @@ class TestVoiceModeAndContextFilter(unittest.TestCase):
         self.assertIn("satellite imagery", sys_prompt)
         self.assertIn("AI Engineer", sys_prompt)
 
+    def test_simple_factual_question_and_user_correction_discipline(self):
+        cm = self._build_seeded_manager()
+        # Simulate stale dynamic state from an earlier session
+        cm.dynamic_state_manager.state.active_topic = "code density and architectural efficiency"
+        cm.dynamic_state_manager.state.pending_follow_up = "How do you balance code density?"
+        cm.dynamic_state_manager.state.recent_observations = [
+            "Luna connects the topic to the user's role as an AI/ML engineer."
+        ]
+
+        # 1. Simple factual question must not leak stale observations or personal background
+        msgs_fact = cm._build_deep_messages("What's Sydney Sweeney's height?")
+        sys_fact = msgs_fact[0]["content"]
+        self.assertNotIn("AI/ML engineer", sys_fact)
+        self.assertNotIn("code density", sys_fact)
+        self.assertNotIn("satellite imagery", sys_fact)
+        self.assertIn("Response Discipline & Context Rules:", sys_fact)
+
+        # 2. User points out irrelevant reply -> Correction Handling active, no stale observations
+        cm.history = [
+            {"role": "user", "content": "What's Sydney Sweeney's height?"},
+            {"role": "assistant", "content": "She's 5'3\". Now, what about your code density?"},
+        ]
+        msgs_corr = cm._build_deep_messages("Why are you suddenly asking me about code density?")
+        sys_corr = msgs_corr[0]["content"]
+        self.assertIn("Correction Handling:", sys_corr)
+        self.assertNotIn("AI/ML engineer", sys_corr)
+        self.assertNotIn("Active topic in focus:", sys_corr)
+
+    def test_workspaces_resize_does_not_rebuild_same_column_count(self):
+        from PyQt6.QtWidgets import QWidget
+        from ui.components.workspaces import HomeWorkspace, ToolsWorkspace
+
+        home = HomeWorkspace()
+        home.resize(800, 600)
+        first_cols = home._last_home_cols
+        with patch.object(home.cards_grid, "takeAt", wraps=home.cards_grid.takeAt) as mock_take:
+            home.resize(820, 610)
+            home.resize(840, 620)
+            self.assertEqual(home._last_home_cols, first_cols)
+            self.assertEqual(mock_take.call_count, 0)
+
+        tools = ToolsWorkspace(QWidget(), QWidget(), QWidget())
+        tools.resize(800, 600)
+        first_tcols = tools._last_tools_cols
+        with patch.object(tools.grid, "takeAt", wraps=tools.grid.takeAt) as mock_grid_take:
+            tools.resize(830, 610)
+            tools.resize(850, 620)
+            self.assertEqual(tools._last_tools_cols, first_tcols)
+            self.assertEqual(mock_grid_take.call_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

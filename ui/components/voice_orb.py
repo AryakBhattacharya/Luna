@@ -10,6 +10,7 @@ from PyQt6.QtGui import (
     QPainter,
     QPen,
     QRadialGradient,
+    QSurfaceFormat,
 )
 from PyQt6.QtOpenGL import (
     QOpenGLBuffer,
@@ -227,6 +228,9 @@ class VoiceOrbWidget(QOpenGLWidget):
 
     def __init__(self, audio_analyzer: Optional[AudioAnalyzer] = None, parent=None):
         super().__init__(parent)
+        fmt = self.format()
+        fmt.setSwapInterval(0)
+        self.setFormat(fmt)
         self.audio_analyzer = audio_analyzer
         self._state = OrbState.IDLE
         self._phase = 0.0

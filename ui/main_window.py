@@ -378,7 +378,7 @@ class MainWindow(QWidget):
         chat_pane_layout.setContentsMargins(0, 0, 0, 0)
         chat_pane_layout.setSpacing(0)
 
-        self.chat_mode_stack = QStackedWidget()
+        self.chat_mode_stack = ResponsiveStack()
         chat_pane_layout.addWidget(self.chat_mode_stack, 1)
 
         self.chat_regular_widget = QWidget()
@@ -650,7 +650,9 @@ class MainWindow(QWidget):
                 for _k, (btn, icon, lbl) in self._nav_buttons.items():
                     btn.setText(f"{icon}  {lbl}")
 
-        self.cmd_btn.setVisible(w >= 540)
+        show_cmd = w >= 540
+        if self.cmd_btn.isVisible() != show_cmd:
+            self.cmd_btn.setVisible(show_cmd)
         if w < 640 and self.right_inspector.isVisible():
             self.right_inspector.setVisible(False)
             self.inspector_btn.setChecked(False)
