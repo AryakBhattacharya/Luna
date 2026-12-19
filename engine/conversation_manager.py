@@ -190,9 +190,12 @@ class ConversationManager:
             + (f"\n{profile_summary}\n" if profile_summary else "")
             + (f"\n{dirs_summary}\n" if dirs_summary else "")
             + "Use recent conversation context, the active project workspace, the user profile, and linked directories to resolve paths and follow-ups. "
-            "Call tools ONLY when clearly requested (desktop control, timers, "
-            "live web/weather search, downloading media/images/videos from links or the clipboard, "
-            "files, shell commands, memory, Calendar, Drive, Gmail, Tasks). "
+            "For `web_search`: proactively call `web_search` whenever the user asks about live/current events, "
+            "recent facts, post-cutoff info, weather/prices/scores/versions, or specific verifiable factual lookups "
+            "(e.g., heights, ages, dates, statistics, entities) where live verification improves accuracy. "
+            "Do NOT call `web_search` for greetings, casual personal chat, pure conceptual/coding explanations, or creative writing. "
+            "For all other tools (desktop control, timers, downloading media from links or the clipboard, "
+            "files, shell commands, memory, Calendar, Drive, Gmail, Tasks), call them ONLY when clearly requested. "
             "If the user replies with a browser name (e.g. 'brave', 'chrome', 'edge', 'firefox') after a download prompt, "
             "immediately call download_media again with cookies_browser set to that browser and the URL from recent history or clipboard. "
             "You may chain multiple steps across observations until the goal is complete. "
@@ -217,8 +220,12 @@ class ConversationManager:
                 "content": (
                     f"User request: {user_input}\n\n"
                     f"Tool execution log:\n{obs_lines}\n\n"
-                    "Summarize the outcome for the user in Luna's voice. "
-                    "Be accurate, concise, and mention any errors, denials, or required Google sign-in."
+                    "Extract and present the main information cleanly and accurately in Luna's voice. "
+                    "Use clean formatting (concise paragraphs or bullet points where helpful), avoid forced analogies or personal references, "
+                    "and do not add unnecessary follow-up questions. "
+                    "If the tool output includes relevant `Images:` URLs and pictures are helpful for the query, "
+                    "include up to 2 of them on separate lines as `![Image](url)` (never include image URLs in voice-only speech). "
+                    "Mention any errors, denials, or required Google sign-in if relevant."
                 ),
             },
         ]
@@ -284,12 +291,19 @@ class ConversationManager:
         re.IGNORECASE,
     )
 
+    _FACTUAL_OR_LIVE_RE = re.compile(
+        r"\b(latest|current|currently|today|yesterday|recent|recently|price|stock|score|winner|won|"
+        r"release|released|version|who is|who's|who was|what is|what's|when did|when was|where is|"
+        r"how tall|how old|how many|how much|height|age|population|net worth|capital|born)\b",
+        re.IGNORECASE,
+    )
+
     @classmethod
     def _needs_tool_router(cls, user_input: str) -> bool:
         text = (user_input or "").strip()
         if not text:
             return False
-        return bool(cls._TOOL_HINT_RE.search(text))
+        return bool(cls._TOOL_HINT_RE.search(text) or cls._FACTUAL_OR_LIVE_RE.search(text))
 
     def handle_user_input_stream(
         self,
@@ -331,7 +345,8 @@ class ConversationManager:
                 if on_chunk:
                     on_chunk(response_text)
                 if on_segment:
-                    _, segs = parse_speech_segments(response_text)
+                    spoken_only = re.sub(r"!\[[^\]]*\]\(https?://[^)\s]+\)", "", response_text).strip()
+                    _, segs = parse_speech_segments(spoken_only)
                     for seg in segs:
                         on_segment(seg)
                 self.history.append({"role": "user", "content": user_input})

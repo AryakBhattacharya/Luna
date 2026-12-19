@@ -3,7 +3,6 @@ import datetime
 import os
 import subprocess
 import urllib.parse
-import webbrowser
 
 import httpx
 import psutil
@@ -306,22 +305,28 @@ class SystemControl:
         return "Found files:\n" + "\n".join(hits) if hits else f"No files matching '{query}' found."
 
     @staticmethod
-    def web_search(query: str, open_browser: bool = False):
+    def web_search(query: str):
         import html
         import re
+        import xml.etree.ElementTree as ET
 
-        encoded = urllib.parse.quote_plus(query)
-        url = f"https://duckduckgo.com/?q={encoded}"
-        if open_browser:
-            webbrowser.open(url)
-            return f"Opened web search for '{query}'."
+        q_clean = (query or "").strip()
+        if not q_clean:
+            return "Please provide a search query."
 
-        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/124.0.0.0 Safari/537.36"
+            ),
+            "Accept-Language": "en-US,en;q=0.9",
+        }
 
         # 1. Real-time weather shortcut via wttr.in
-        if "weather" in query.lower():
+        if "weather" in q_clean.lower():
             try:
-                loc_match = re.search(r"\b(?:in|for|at)\s+([a-zA-Z\s]+)", query, re.IGNORECASE)
+                loc_match = re.search(r"\b(?:in|for|at)\s+([a-zA-Z\s]+)", q_clean, re.IGNORECASE)
                 if loc_match:
                     loc = urllib.parse.quote(loc_match.group(1).strip())
                 else:
@@ -338,45 +343,106 @@ class SystemControl:
             except Exception:
                 pass
 
-        # 2. DuckDuckGo Instant Answer API
-        try:
-            resp = httpx.get(
-                "https://api.duckduckgo.com/",
-                params={"q": query, "format": "json", "no_html": "1", "skip_disambig": "1"},
-                headers=headers,
-                timeout=8,
-            )
-            data = resp.json()
-            abstract = data.get("AbstractText") or data.get("Answer")
-            if abstract:
-                return abstract
-        except Exception:
-            pass
+        results = []
+        image_urls = []
 
-        # 3. DuckDuckGo HTML snippet extraction (no browser tab needed)
+        def _add_image(url: str) -> None:
+            u = html.unescape((url or "").strip())
+            if not u.startswith("https://"):
+                return
+            lower_u = u.lower()
+            if any(skip in lower_u for skip in ("googlelogo", "favicon", "gstatic.com/images/branding", "1x1", "pixel")):
+                return
+            if u not in image_urls and len(image_urls) < 3:
+                image_urls.append(u)
+
+        # 2. Google Search (HTML extraction: titles, snippets, and images)
         try:
             resp = httpx.get(
-                "https://html.duckduckgo.com/html/",
-                params={"q": query},
+                "https://www.google.com/search",
+                params={"q": q_clean, "hl": "en", "num": "6"},
                 headers=headers,
                 timeout=10,
+                follow_redirects=True,
             )
+            body = resp.text or ""
+            titles = re.findall(r"<h3[^>]*>(.*?)</h3>", body, re.DOTALL)
             snippets = re.findall(
-                r'class="result__snippet"[^>]*>(.*?)</a>',
-                resp.text,
+                r'class="(?:VwiC3b|BNeawe s3v9rd AP7Wnd)[^"]*"[^>]*>(.*?)</div>',
+                body,
                 re.DOTALL,
             )
-            clean = [
-                html.unescape(re.sub(r"<[^>]+>", "", s)).strip()
-                for s in snippets[:3]
-                if s.strip()
-            ]
-            if clean:
-                return " ".join(clean)
+            for idx, raw_snip in enumerate(snippets[:4]):
+                snip = html.unescape(re.sub(r"<[^>]+>", " ", raw_snip))
+                snip = " ".join(snip.split()).strip()
+                if not snip or len(snip) < 20:
+                    continue
+                title = ""
+                if idx < len(titles):
+                    title = html.unescape(re.sub(r"<[^>]+>", "", titles[idx])).strip()
+                results.append(f"{len(results) + 1}. {title}: {snip}" if title else f"{len(results) + 1}. {snip}")
+
+            for img_match in re.findall(r'<img[^>]+src="(https://[^"]+)"', body):
+                _add_image(img_match)
         except Exception:
             pass
 
-        return f"I couldn't fetch live results for '{query}' right now."
+        # 3. Google News RSS fallback for live/current-events queries
+        if len(results) < 2:
+            try:
+                rss_resp = httpx.get(
+                    "https://news.google.com/rss/search",
+                    params={"q": q_clean, "hl": "en-US", "gl": "US", "ceid": "US:en"},
+                    headers=headers,
+                    timeout=8,
+                    follow_redirects=True,
+                )
+                if rss_resp.status_code == 200 and rss_resp.text:
+                    root = ET.fromstring(rss_resp.text)
+                    for item in root.findall(".//item")[:4]:
+                        title = (item.findtext("title") or "").strip()
+                        pub = (item.findtext("pubDate") or "").strip()
+                        if title:
+                            entry = f"{len(results) + 1}. {title}" + (f" ({pub})" if pub else "")
+                            results.append(entry)
+            except Exception:
+                pass
+
+        # 4. Wikipedia REST summary & image fallback for entity/encyclopedic queries
+        try:
+            wiki_query = re.sub(
+                r"^(who is|who was|what is|what's|tell me about|height of|age of)\s+",
+                "",
+                q_clean,
+                flags=re.IGNORECASE,
+            ).strip(" ?.")
+            wiki_slug = urllib.parse.quote(wiki_query.replace(" ", "_"))
+            if wiki_slug:
+                w_resp = httpx.get(
+                    f"https://en.wikipedia.org/api/rest_v1/page/summary/{wiki_slug}",
+                    headers={"User-Agent": "LunaAssistant/1.0"},
+                    timeout=8,
+                )
+                if w_resp.status_code == 200:
+                    w_data = w_resp.json() or {}
+                    extract = (w_data.get("extract") or "").strip()
+                    if extract and len(results) < 4:
+                        results.append(f"{len(results) + 1}. Wikipedia: {extract}")
+                    thumb = (w_data.get("thumbnail") or {}).get("source", "")
+                    orig = (w_data.get("originalimage") or {}).get("source", "")
+                    _add_image(thumb or orig)
+        except Exception:
+            pass
+
+        if not results and not image_urls:
+            return f"I couldn't fetch live Google results for '{q_clean}' right now."
+
+        parts = []
+        if results:
+            parts.append("Results:\n" + "\n".join(results[:4]))
+        if image_urls:
+            parts.append("Images:\n" + "\n".join(f"- {u}" for u in image_urls))
+        return "\n\n".join(parts)
 
     @staticmethod
     def get_system_info():

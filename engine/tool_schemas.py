@@ -311,15 +311,16 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "web_search",
-            "description": "Search the web for real-time information or open a browser search.",
+            "description": (
+                "Search Google for live, recent, or verifiable factual information "
+                "(current events, weather, prices, scores, releases, people, dates, statistics) "
+                "and extract main information along with relevant image URLs when applicable."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string"
-                    },
-                    "open_browser": {
-                        "type": "boolean"
                     }
                 },
                 "required": [

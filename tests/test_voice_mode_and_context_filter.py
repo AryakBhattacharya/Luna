@@ -241,6 +241,52 @@ class TestVoiceModeAndContextFilter(unittest.TestCase):
             self.assertEqual(tools._last_tools_cols, first_tcols)
             self.assertEqual(mock_grid_take.call_count, 0)
 
+    def test_autonomous_web_search_routing_and_backend(self):
+        from engine.tool_schemas import TOOL_SCHEMAS
+        from engine.tools.system_control import SystemControl
+        from ui.components.chat_bubble import ChatBubble
+
+        # Factual / live-info queries route to tool planner even without saying "search"
+        self.assertTrue(ConversationManager._needs_tool_router("What's Sydney Sweeney's height?"))
+        self.assertTrue(ConversationManager._needs_tool_router("What is the latest Python version?"))
+        self.assertTrue(ConversationManager._needs_tool_router("Who won the match yesterday?"))
+        self.assertFalse(ConversationManager._needs_tool_router("Hey Luna"))
+
+        # web_search schema uses Google and does not include open_browser
+        ws_schema = next(t for t in TOOL_SCHEMAS if t["function"]["name"] == "web_search")
+        self.assertNotIn("open_browser", ws_schema["function"]["parameters"]["properties"])
+        self.assertIn("Google", ws_schema["function"]["description"])
+
+        cm = self._build_seeded_manager()
+        router_prompt = cm._build_tool_router_prompt()
+        self.assertIn("proactively call `web_search`", router_prompt)
+
+        # Mocked Google Search HTML extraction returns structured results + images (no DuckDuckGo)
+        google_html = MagicMock()
+        google_html.text = (
+            '<h3>Sydney Sweeney</h3>'
+            '<div class="VwiC3b">American actress, height 5 ft 3 in (160 cm).</div>'
+            '<h3>Sydney Sweeney - IMDb</h3>'
+            '<div class="VwiC3b">Known for Euphoria and Anyone But You.</div>'
+            '<img src="https://example.com/sydney.jpg" />'
+        )
+        wiki_resp = MagicMock()
+        wiki_resp.status_code = 404
+        with patch("engine.tools.system_control.httpx.get", side_effect=[google_html, wiki_resp]) as mock_get:
+            out = SystemControl.web_search("Sydney Sweeney height")
+        called_url = mock_get.call_args_list[0].args[0]
+        self.assertIn("google.com/search", called_url)
+        self.assertNotIn("duckduckgo", out.lower())
+        self.assertIn("Sydney Sweeney", out)
+        self.assertIn("160 cm", out)
+        self.assertIn("https://example.com/sydney.jpg", out)
+
+        # ChatBubble extracts image markdown and creates thumbnail labels cleanly
+        with patch("ui.components.chat_bubble.threading.Thread"):
+            bubble = ChatBubble("She is 5 ft 3 in (160 cm) tall.\n\n![Image](https://example.com/sydney.jpg)", is_user=False)
+        self.assertNotIn("https://example.com/sydney.jpg", bubble.label.text())
+        self.assertEqual(len(bubble._image_labels), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

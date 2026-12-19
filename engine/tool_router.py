@@ -111,7 +111,7 @@ class ToolRouter:
                 return TimerTool.start_timer(args.get("seconds", 60), args.get("label", "Timer"))
 
             elif name == "web_search":
-                return SystemControl.web_search(args.get("query", ""), args.get("open_browser", False))
+                return SystemControl.web_search(args.get("query", ""))
 
             elif name == "get_system_info":
                 return SystemControl.get_system_info()
