@@ -259,24 +259,26 @@ class TestVoiceModeAndContextFilter(unittest.TestCase):
 
         cm = self._build_seeded_manager()
         router_prompt = cm._build_tool_router_prompt()
-        self.assertIn("proactively call `web_search`", router_prompt)
+        self.assertIn("ALWAYS call `web_search`", router_prompt)
 
-        # Mocked Google Search HTML extraction returns structured results + images (no DuckDuckGo)
-        google_html = MagicMock()
-        google_html.text = (
-            '<h3>Sydney Sweeney</h3>'
-            '<div class="VwiC3b">American actress, height 5 ft 3 in (160 cm).</div>'
-            '<h3>Sydney Sweeney - IMDb</h3>'
-            '<div class="VwiC3b">Known for Euphoria and Anyone But You.</div>'
-            '<img src="https://example.com/sydney.jpg" />'
+        # Mocked web_search returns structured results + images
+        ddg_post = MagicMock()
+        ddg_post.status_code = 200
+        ddg_post.text = (
+            '<a class="result__a" href="#">Sydney Sweeney</a>'
+            '<a class="result__snippet" href="#">American actress, height 5 ft 3 in (160 cm).</a>'
+            '<a class="result__a" href="#">Sydney Sweeney - IMDb</a>'
+            '<a class="result__snippet" href="#">Known for Euphoria and Anyone But You.</a>'
         )
         wiki_resp = MagicMock()
-        wiki_resp.status_code = 404
-        with patch("engine.tools.system_control.httpx.get", side_effect=[google_html, wiki_resp]) as mock_get:
+        wiki_resp.status_code = 200
+        wiki_resp.json.return_value = {
+            "extract": "Sydney Sweeney is an American actress.",
+            "thumbnail": {"source": "https://example.com/sydney.jpg"},
+        }
+        with patch("engine.tools.system_control.httpx.post", return_value=ddg_post), \
+             patch("engine.tools.system_control.httpx.get", return_value=wiki_resp):
             out = SystemControl.web_search("Sydney Sweeney height")
-        called_url = mock_get.call_args_list[0].args[0]
-        self.assertIn("google.com/search", called_url)
-        self.assertNotIn("duckduckgo", out.lower())
         self.assertIn("Sydney Sweeney", out)
         self.assertIn("160 cm", out)
         self.assertIn("https://example.com/sydney.jpg", out)
@@ -286,6 +288,72 @@ class TestVoiceModeAndContextFilter(unittest.TestCase):
             bubble = ChatBubble("She is 5 ft 3 in (160 cm) tall.\n\n![Image](https://example.com/sydney.jpg)", is_user=False)
         self.assertNotIn("https://example.com/sydney.jpg", bubble.label.text())
         self.assertEqual(len(bubble._image_labels), 1)
+
+    def test_attachment_preview_and_image_to_image_generation_routing(self):
+        import os
+        import tempfile
+        from PyQt6.QtGui import QImage
+        from services.media_controller import classify_media_intent
+        from ui.components.chat_bubble import ChatBubble
+        from ui.main_window import MainWindow
+
+        # 1. Media intent recognizes image transformation when an image is attached
+        res = classify_media_intent(
+            "make this image into a live action person",
+            has_image_attachment=True,
+        )
+        self.assertEqual(res.intent, "image_edit")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            img_path = os.path.join(tmpdir, "sample.png")
+            img = QImage(32, 32, QImage.Format.Format_RGBA8888)
+            img.fill(0xFFA78BFA)
+            self.assertTrue(img.save(img_path))
+
+            txt_path = os.path.join(tmpdir, "notes.txt")
+            with open(txt_path, "w", encoding="utf-8") as f:
+                f.write("hello world")
+
+            # 2. User ChatBubble shows image thumbnail and file chip previews
+            img_bubble = ChatBubble("make this image into a live action person", is_user=True, attachment_path=img_path)
+            self.assertIsNotNone(img_bubble._attachment_preview)
+            self.assertFalse(img_bubble._attachment_preview.pixmap().isNull())
+
+            txt_bubble = ChatBubble("summarize this", is_user=True, attachment_path=txt_path)
+            self.assertIsNotNone(txt_bubble._attachment_preview)
+
+            # 3. MainWindow composer shows preview and routes attached image + prompt to media job
+            mock_ctrl = MagicMock()
+            mock_ctrl.audio_analyzer = AudioAnalyzer()
+            mock_ctrl.get_voice_settings.return_value = ("profile:Default", "cpu", False, "")
+            mock_ctrl.get_session_model.return_value = None
+            mock_ctrl.is_voice_ready.return_value = True
+            mock_ctrl.manager = MagicMock()
+            mock_ctrl.manager.list_sessions.return_value = []
+            mock_ctrl.manager.current_session_id = "s1"
+            mock_ctrl.manager.llm.get_active_model.return_value = None
+            mock_ctrl.manager.active_workspace = ""
+            mock_ctrl.manager.memory_store = MemoryStore(":memory:")
+
+            with patch("ui.main_window.UIController", return_value=mock_ctrl):
+                win = MainWindow()
+                try:
+                    win._attach_file_path(img_path)
+                    self.assertFalse(win.attach_preview.isHidden())
+                    self.assertFalse(win.attach_thumb.pixmap().isNull())
+
+                    win.input.setPlainText("make this image into a live action person")
+                    win._start_conversational_media_job = MagicMock()
+                    win.handle_text()
+
+                    self.assertTrue(win.attach_preview.isHidden())
+                    win._start_conversational_media_job.assert_called_once()
+                    intent_arg = win._start_conversational_media_job.call_args.args[0]
+                    self.assertEqual(intent_arg.intent, "image_edit")
+                    self.assertTrue(intent_arg.references)
+                    self.assertEqual(intent_arg.references[0]["path"], img_path)
+                finally:
+                    win.close()
 
 
 if __name__ == "__main__":

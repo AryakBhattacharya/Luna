@@ -3,7 +3,7 @@ import subprocess
 from PyQt6.QtCore import Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
-from PyQt6.QtMultimediaWidgets import QVideoWidget
+from ui.components.video_surface import SafeVideoWidget
 from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -75,7 +75,7 @@ class ChatMediaCard(QWidget):
         self.image_preview.setStyleSheet("background-color: #0D101B; border-radius: 8px; padding: 4px;")
         layout.addWidget(self.image_preview)
 
-        self.video_widget = QVideoWidget()
+        self.video_widget = SafeVideoWidget()
         self.video_widget.setMinimumHeight(220)
         self.video_widget.setVisible(False)
         self.video_widget.setStyleSheet("background-color: #0D101B; border-radius: 8px;")
@@ -170,7 +170,7 @@ class ChatMediaCard(QWidget):
                         self._audio_out = QAudioOutput(self)
                         self._media_player = QMediaPlayer(self)
                         self._media_player.setAudioOutput(self._audio_out)
-                        self._media_player.setVideoOutput(self.video_widget)
+                        self.video_widget.attach_player(self._media_player)
                         self._media_player.playbackStateChanged.connect(
                             lambda st: self.play_btn.setText("Pause" if st == QMediaPlayer.PlaybackState.PlayingState else "Play")
                         )

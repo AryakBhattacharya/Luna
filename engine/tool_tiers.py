@@ -14,13 +14,18 @@ TOOL_TIER_MAP = {
     "daily_briefing": TIER_1,
     "get_system_info": TIER_1,
     "web_search": TIER_1,
+    "web_fetch": TIER_1,
+    "analyze_data": TIER_1,
     "file_search": TIER_1,
     "file_read": TIER_1,
     "file_list": TIER_1,
+    "grep_search": TIER_1,
     "analyze_screen": TIER_1,
     "take_screenshot": TIER_1,
     "set_timer": TIER_1,
+    "schedule_reminder": TIER_1,
     "remember_fact": TIER_1,
+    "knowledge_search": TIER_1,
     "media_control": TIER_1,
     "system_volume": TIER_1,
     "system_brightness": TIER_1,
@@ -32,6 +37,7 @@ TOOL_TIER_MAP = {
     "download_media": TIER_1,
     # Tier 2: Scoped local edits, shell commands, reversible workspace writes
     "file_write": TIER_2,
+    "file_edit": TIER_2,
     "file_organize": TIER_2,
     "run_shell": TIER_2,
     "system_toggle": TIER_2,
@@ -78,8 +84,8 @@ def describe_tool_action(tool_name: str, args: dict = None) -> str:
         detail = f"Send email to '{args.get('to', '')}' with subject '{args.get('subject', '')}'"
     elif tool_name == "gmail_create_draft":
         detail = f"Create Gmail draft for '{args.get('to', '')}' with subject '{args.get('subject', '')}'"
-    elif tool_name == "file_write":
-        detail = f"Write to file '{args.get('path', '')}'"
+    elif tool_name in ("file_write", "file_edit"):
+        detail = f"{'Edit' if tool_name == 'file_edit' else 'Write to'} file '{args.get('path', '')}'"
     elif tool_name == "file_delete":
         detail = f"Permanently delete file '{args.get('path', '')}'"
     elif tool_name == "file_organize":

@@ -83,6 +83,14 @@ class AgentLoop:
         had_errors = False
         hit_max_steps = False
 
+        active_schemas = list(self.tool_schemas)
+        mcp_mgr = getattr(self.tool_router, "mcp_manager", None)
+        if mcp_mgr is not None and getattr(mcp_mgr, "servers", None):
+            try:
+                active_schemas.extend(mcp_mgr.refresh_tools())
+            except Exception:
+                pass
+
         for step_idx in range(1, self.max_steps + 1):
             if _is_cancelled():
                 return AgentResult(
@@ -99,7 +107,7 @@ class AgentLoop:
                 else f"Step {step_idx}/{self.max_steps}: Verifying & planning next action..."
             )
 
-            tool_calls = self.llm.detect_tool_calls(loop_messages, self.tool_schemas)
+            tool_calls = self.llm.detect_tool_calls(loop_messages, active_schemas)
             if not tool_calls:
                 break
 
@@ -130,10 +138,15 @@ class AgentLoop:
                     continue
 
                 seen_signatures.add(sig)
-                tier = get_tool_tier(name, args)
+                if name.startswith("mcp__") and mcp_mgr is not None:
+                    tier = mcp_mgr.get_tool_tier(name)
+                    need_approval = tier >= 2
+                else:
+                    tier = get_tool_tier(name, args)
+                    need_approval = requires_approval(name, args)
                 approved = True
 
-                if requires_approval(name, args):
+                if need_approval:
                     desc = describe_tool_action(name, args)
                     if approval_callback is not None:
                         _emit(f"Waiting for approval: {name}...")

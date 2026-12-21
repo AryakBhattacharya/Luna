@@ -724,3 +724,34 @@ class MediaJobWorker(QThread):
             cancel_check=self.is_cancelled,
         )
         self.job_finished.emit(final_job)
+
+
+class ResearchWorker(QThread):
+    """Runs DeepResearchPipeline asynchronously without blocking the UI."""
+
+    step_updated = pyqtSignal(str)
+    finished = pyqtSignal(object)
+
+    def __init__(self, llm_client, memory_store, query: str, mode: str):
+        super().__init__()
+        self.llm_client = llm_client
+        self.memory_store = memory_store
+        self.query = query
+        self.mode = mode
+
+    def run(self):
+        from services.web_research import DeepResearchPipeline, ResearchReport
+
+        try:
+            pipe = DeepResearchPipeline(self.llm_client, memory_store=self.memory_store)
+            report = pipe.run(self.query, mode=self.mode, on_step=self.step_updated.emit)
+            self.finished.emit(report)
+        except Exception as exc:
+            self.finished.emit(
+                ResearchReport(
+                    query=self.query,
+                    mode=self.mode,
+                    markdown=f"Research failed: {exc}",
+                    sources=[],
+                )
+            )

@@ -28,6 +28,9 @@ _LOG_FILE = _setup_frozen_logging()
 # Load torch before PyQt6 on Windows to prevent c10.dll WinError 1114
 # when voice/STT (ctranslate2/faster_whisper) initializes later.
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+# Use Qt software rendering on Windows to prevent DWM/GPU black-region artifacts on resize.
+os.environ.setdefault("QT_OPENGL", "software")
+os.environ.setdefault("QSG_RHI_BACKEND", "software")
 try:
     import torch  # noqa: F401
 except Exception:

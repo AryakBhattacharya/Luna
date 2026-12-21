@@ -19,10 +19,11 @@ class ToolRouter:
     Executes structured LLM tool calls (and multi-step tool sequences).
     """
 
-    def __init__(self, app_index, memory_store=None, llm_client=None):
+    def __init__(self, app_index, memory_store=None, llm_client=None, mcp_manager=None):
         self.app_index = app_index
         self.memory_store = memory_store
         self.llm_client = llm_client
+        self.mcp_manager = mcp_manager
 
     def execute_many(self, tool_calls: list) -> list:
         results = []
@@ -184,7 +185,29 @@ class ToolRouter:
                 return f"Remembered: {key} = {value}."
 
             elif name == "file_read":
-                return WorkspaceTools.file_read(args.get("path", ""), args.get("max_chars", 8000))
+                return WorkspaceTools.file_read(
+                    args.get("path", ""),
+                    args.get("max_chars", 8000),
+                    start_line=args.get("start_line"),
+                    end_line=args.get("end_line"),
+                )
+
+            elif name == "file_edit":
+                return WorkspaceTools.file_edit(
+                    args.get("path", ""),
+                    args.get("target", ""),
+                    args.get("replacement", ""),
+                    replace_all=bool(args.get("replace_all", False)),
+                )
+
+            elif name == "grep_search":
+                return WorkspaceTools.grep_search(
+                    args.get("pattern", ""),
+                    directory=args.get("directory", "."),
+                    file_pattern=args.get("file_pattern", "*"),
+                    max_results=args.get("max_results", 40),
+                    case_sensitive=bool(args.get("case_sensitive", False)),
+                )
 
             elif name == "file_write":
                 return WorkspaceTools.file_write(
@@ -241,6 +264,75 @@ class ToolRouter:
                     format_key=args.get("format_key", "best_mp4"),
                     cookies_browser=args.get("cookies_browser", "None"),
                 )
+
+            elif name == "knowledge_search":
+                if self.memory_store is None:
+                    return "Knowledge store is not initialized."
+                from services.knowledge_index import KnowledgeRetriever
+
+                retriever = KnowledgeRetriever(self.memory_store)
+                hits = retriever.search(
+                    query=args.get("query", ""),
+                    scope=args.get("scope", "all"),
+                    top_k=args.get("max_results", 5),
+                )
+                return KnowledgeRetriever.format_hits(hits)
+
+            elif name == "schedule_reminder":
+                if self.memory_store is None:
+                    return "Memory store is not initialized."
+                msg = (args.get("message") or "").strip()
+                when_str = (args.get("when") or "").strip()
+                rec = (args.get("recurrence") or "once").strip().lower()
+                if not msg or not when_str:
+                    return "Both 'message' and 'when' are required to schedule a reminder."
+                parsed = dateparser.parse(
+                    when_str,
+                    settings={"PREFER_DATES_FROM": "future", "RETURN_AS_TIMEZONE_AWARE": True},
+                )
+                if parsed is None:
+                    return f"Could not understand reminder time: '{when_str}'."
+                from datetime import timezone as _tz
+                remind_iso = parsed.astimezone(_tz.utc).isoformat()
+                self.memory_store.create_reminder(msg, remind_iso, recurrence=rec)
+                local_str = parsed.astimezone().strftime("%Y-%m-%d %H:%M")
+                return f"Reminder scheduled ({rec}) for {local_str}: {msg}"
+
+            elif name == "web_fetch":
+                from services.web_research import fetch_web_page
+
+                res = fetch_web_page(
+                    args.get("url", ""),
+                    max_chars=int(args.get("max_chars", 8000) or 8000),
+                )
+                if res.error:
+                    return f"Failed to fetch {res.url}: {res.error}"
+                return f"Title: {res.title}\nURL: {res.url}\n\n{res.text}"
+
+            elif name == "analyze_data":
+                from services.data_analyzer import analyze_tabular_file
+                from pathlib import Path as _Path
+
+                res = analyze_tabular_file(
+                    path=args.get("path", ""),
+                    operation=args.get("operation", "summary"),
+                    group_by=args.get("group_by", ""),
+                    value_col=args.get("value_col", ""),
+                    chart_type=args.get("chart_type", "bar"),
+                    chart_x=args.get("chart_x", ""),
+                    chart_y=args.get("chart_y", ""),
+                )
+                if not res.success:
+                    return f"Data analysis error: {res.error}"
+                if res.chart_path:
+                    uri = _Path(res.chart_path).as_uri()
+                    return f"{res.summary_text}\n\n![Chart]({uri})"
+                return res.summary_text
+
+            elif name.startswith("mcp__"):
+                if self.mcp_manager is None:
+                    return "MCP manager is not initialized."
+                return self.mcp_manager.call_tool(name, args)
 
             return f"Unknown tool: {name}"
         except GoogleAuthError as e:

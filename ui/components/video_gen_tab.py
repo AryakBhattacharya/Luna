@@ -2,7 +2,7 @@ import os
 import subprocess
 from PyQt6.QtCore import QSettings, QSize, Qt, QUrl, pyqtSignal
 from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
-from PyQt6.QtMultimediaWidgets import QVideoWidget
+from ui.components.video_surface import SafeVideoWidget
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -277,16 +277,15 @@ class _QuickVideoGenPane(QWidget):
         pv_layout.setContentsMargins(12, 12, 12, 12)
         pv_layout.setSpacing(10)
 
-        self.video_widget = QVideoWidget()
+        self.video_widget = SafeVideoWidget()
         self.video_widget.setMinimumHeight(120)
-        self.video_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.video_widget.setStyleSheet("background-color: #111827; border: 1px solid #374151; border-radius: 8px;")
         pv_layout.addWidget(self.video_widget, 1)
 
         self.audio_output = QAudioOutput(self)
         self.media_player = QMediaPlayer(self)
         self.media_player.setAudioOutput(self.audio_output)
-        self.media_player.setVideoOutput(self.video_widget)
+        self.video_widget.attach_player(self.media_player)
         self.media_player.setLoops(QMediaPlayer.Loops.Infinite)
         self.media_player.playbackStateChanged.connect(self._on_playback_state_changed)
 

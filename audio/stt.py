@@ -28,6 +28,7 @@ class SpeechToText:
         vad_threshold: float = 0.45,
         energy_threshold: float = 0.012,
         speaking_speed_grace: float = 0.35,
+        language: Optional[str] = "en",
     ):
         hw_device = "cpu"
         try:
@@ -43,9 +44,20 @@ class SpeechToText:
         self.vad_threshold = float(vad_threshold)
         self.energy_threshold = float(energy_threshold)
         self.unfinished_grace_sec = float(speaking_speed_grace)
+        self.language = self._normalize_language(language)
         self._vad_model = None
         self._vad_lock = threading.Lock()
         self._carry_text = ""
+
+    @staticmethod
+    def _normalize_language(language: Optional[str]) -> Optional[str]:
+        val = (language or "").strip().lower()
+        if not val or val == "auto":
+            return None
+        return val
+
+    def set_language(self, language: Optional[str]) -> None:
+        self.language = self._normalize_language(language)
 
     def _get_vad(self):
         if self._vad_model is not None:
@@ -86,26 +98,27 @@ class SpeechToText:
 
         return rms > self.energy_threshold, vad_state
 
-    @staticmethod
-    def _is_hallucination(text: str) -> bool:
+    def _is_hallucination(self, text: str) -> bool:
         if not text:
             return True
-        ascii_chars = sum(1 for c in text if ord(c) < 128)
-        if ascii_chars / max(1, len(text)) < 0.7:
-            return True
+        if self.language == "en":
+            ascii_chars = sum(1 for c in text if ord(c) < 128)
+            if ascii_chars / max(1, len(text)) < 0.7:
+                return True
         if re.search(r"(.{2,6})\1{4,}", text):
             return True
         return False
 
     def _transcribe_audio(self, audio: np.ndarray) -> str:
-        segments, _ = self.model.transcribe(
-            audio,
-            language="en",
-            beam_size=1,
-            condition_on_previous_text=False,
-            no_speech_threshold=0.6,
-            initial_prompt="Luna, weather, calendar, drive, gmail, tasks, timer, open, search.",
-        )
+        kwargs = {
+            "beam_size": 1,
+            "condition_on_previous_text": False,
+            "no_speech_threshold": 0.6,
+            "initial_prompt": "Luna, weather, calendar, drive, gmail, tasks, timer, open, search.",
+        }
+        if self.language is not None:
+            kwargs["language"] = self.language
+        segments, _ = self.model.transcribe(audio, **kwargs)
         text = " ".join(seg.text.strip() for seg in segments).strip()
         if self._is_hallucination(text):
             return ""

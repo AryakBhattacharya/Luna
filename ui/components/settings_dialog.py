@@ -90,6 +90,23 @@ class SettingsDialog(QDialog):
                 self.mic_combo.setCurrentIndex(pos)
         form.addRow(QLabel("Microphone:"), self.mic_combo)
 
+        self.stt_lang_combo = QComboBox()
+        for label, code in (
+            ("English (en)", "en"),
+            ("Auto-detect", "auto"),
+            ("Hindi (hi)", "hi"),
+            ("Spanish (es)", "es"),
+            ("French (fr)", "fr"),
+            ("German (de)", "de"),
+            ("Japanese (ja)", "ja"),
+        ):
+            self.stt_lang_combo.addItem(label, code)
+        saved_lang = QSettings("Luna", "VoiceSettings").value("stt_language", "en", type=str) or "en"
+        lang_idx = self.stt_lang_combo.findData(saved_lang)
+        if lang_idx >= 0:
+            self.stt_lang_combo.setCurrentIndex(lang_idx)
+        form.addRow(QLabel("Speech Language (STT):"), self.stt_lang_combo)
+
         self.model_combo = QComboBox()
         self.model_combo.addItems(CONVERSATION_MODELS)
         cfg_path = get_config_path("config/model_config.json")
@@ -385,6 +402,9 @@ class SettingsDialog(QDialog):
             fields = {k: w.text() for k, w in self.profile_inputs.items()}
             fields["custom_instructions"] = self.custom_instructions_edit.toPlainText()
             self.memory_store.update_profile(fields)
+        QSettings("Luna", "VoiceSettings").setValue(
+            "stt_language", self.stt_lang_combo.currentData() or "en"
+        )
         QSettings("Luna", "MediaDownloader").setValue(
             "cookies_browser", self.media_browser_combo.currentText()
         )
@@ -408,4 +428,5 @@ class SettingsDialog(QDialog):
             "voice_choice": self.voice_combo.currentData(),
             "device": self.mic_combo.currentData(),
             "conversation_model": self.model_combo.currentText(),
+            "stt_language": self.stt_lang_combo.currentData() or "en",
         }

@@ -1,7 +1,7 @@
 {
   "avoidance_patterns": 0,
-  "directive_follow_through": 6,
-  "insight_acceptance": 6,
+  "directive_follow_through": 11,
+  "insight_acceptance": 11,
   "late_night_inactivity": 0,
-  "conversation_count": 336
+  "conversation_count": 342
 }

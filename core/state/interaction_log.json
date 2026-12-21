@@ -6527,5 +6527,117 @@
     "insight_given": false,
     "insight_acknowledged": false,
     "misjudgment_occurred": false
+  },
+  {
+    "interaction_type": "llm_error",
+    "provider": "magnitude",
+    "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf",
+    "error": "Connection error."
+  },
+  {
+    "interaction_type": "llm_fallback",
+    "provider": "magnitude",
+    "model": "hf:mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF/Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf"
+  },
+  {
+    "interaction_type": "llm_error",
+    "provider": "magnitude",
+    "model": "hf:mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF/Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf",
+    "error": "Connection error."
+  },
+  {
+    "interaction_type": "llm_fallback",
+    "provider": "gemini",
+    "model": "gemini-3.1-flash-lite"
+  },
+  {
+    "timestamp": "2026-12-20T08:32:58.383405",
+    "interaction_type": "conversation",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": false,
+    "directive_strength": "none",
+    "action_completed": false,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": false,
+    "insight_acknowledged": false,
+    "misjudgment_occurred": false
+  },
+  {
+    "timestamp": "2026-12-20T09:14:46.960480",
+    "interaction_type": "tool_execution",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": true,
+    "directive_strength": "none",
+    "action_completed": true,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": true,
+    "insight_acknowledged": true,
+    "misjudgment_occurred": false
+  },
+  {
+    "timestamp": "2026-12-20T09:26:32.199194",
+    "interaction_type": "tool_execution",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": true,
+    "directive_strength": "none",
+    "action_completed": true,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": true,
+    "insight_acknowledged": true,
+    "misjudgment_occurred": false
+  },
+  {
+    "timestamp": "2026-12-20T09:27:24.158362",
+    "interaction_type": "tool_execution",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": true,
+    "directive_strength": "none",
+    "action_completed": true,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": true,
+    "insight_acknowledged": true,
+    "misjudgment_occurred": false
+  },
+  {
+    "timestamp": "2026-12-20T09:30:26.419279",
+    "interaction_type": "tool_execution",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": true,
+    "directive_strength": "none",
+    "action_completed": true,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": true,
+    "insight_acknowledged": true,
+    "misjudgment_occurred": false
+  },
+  {
+    "timestamp": "2026-12-20T09:35:17.162839",
+    "interaction_type": "tool_execution",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": true,
+    "directive_strength": "none",
+    "action_completed": true,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": true,
+    "insight_acknowledged": true,
+    "misjudgment_occurred": false
   }
 ]

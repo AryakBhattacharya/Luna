@@ -1,6 +1,7 @@
 # Google OAuth credentials & tokens
 services/credentials.json
 services/token.pickle
+services/google_account.json
 
 # Environment variables
 .env

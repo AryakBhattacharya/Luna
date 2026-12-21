@@ -98,7 +98,7 @@ class ComfyClient:
 
     def list_models(self, folder: str) -> list[str]:
         """List available models in a ComfyUI models subfolder (via API or disk fallback)."""
-        if self.is_running(timeout=1.0):
+        if self.is_running(timeout=0.2):
             try:
                 resp = httpx.get(f"{self.base_url}/models/{folder}", timeout=3.0)
                 if resp.status_code == 200:

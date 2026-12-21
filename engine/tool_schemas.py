@@ -575,12 +575,20 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "file_read",
-            "description": "Read the text contents of a local file.",
+            "description": "Read the text contents of a local file, optionally sliced to a 1-indexed line range.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "path": {
                         "type": "string"
+                    },
+                    "start_line": {
+                        "type": "integer",
+                        "description": "Optional 1-indexed starting line number."
+                    },
+                    "end_line": {
+                        "type": "integer",
+                        "description": "Optional 1-indexed inclusive ending line number."
                     },
                     "max_chars": {
                         "type": "integer"
@@ -588,6 +596,70 @@ TOOL_SCHEMAS = [
                 },
                 "required": [
                     "path"
+                ]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "file_edit",
+            "description": "Surgically edit an existing file by replacing an exact target substring with replacement text.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string"
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "Exact existing text to replace (including whitespace)."
+                    },
+                    "replacement": {
+                        "type": "string",
+                        "description": "New text to substitute for target."
+                    },
+                    "replace_all": {
+                        "type": "boolean",
+                        "description": "Set true to replace all occurrences (default false)."
+                    }
+                },
+                "required": [
+                    "path",
+                    "target",
+                    "replacement"
+                ]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "grep_search",
+            "description": "Search for a regex or text pattern across files in a workspace directory.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pattern": {
+                        "type": "string"
+                    },
+                    "directory": {
+                        "type": "string",
+                        "description": "Directory to search (defaults to active workspace)."
+                    },
+                    "file_pattern": {
+                        "type": "string",
+                        "description": "Optional filename glob filter, e.g. '*.py'."
+                    },
+                    "max_results": {
+                        "type": "integer"
+                    },
+                    "case_sensitive": {
+                        "type": "boolean"
+                    }
+                },
+                "required": [
+                    "pattern"
                 ]
             }
         }
@@ -816,6 +888,147 @@ TOOL_SCHEMAS = [
                         "description": "Optional browser cookies for private or age-gated posts."
                     }
                 }
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "knowledge_search",
+            "description": "Search Luna's persistent local Knowledge Base (uploaded PDF/Office/text/code documents, linked folders, and past chat sessions) for relevant excerpts.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Search query or topic to look up in local knowledge."
+                    },
+                    "scope": {
+                        "type": "string",
+                        "enum": [
+                            "all",
+                            "documents",
+                            "chats"
+                        ],
+                        "description": "Limit search to 'documents', 'chats', or 'all' (default)."
+                    },
+                    "max_results": {
+                        "type": "integer",
+                        "description": "Maximum number of excerpts to return (default 5)."
+                    }
+                },
+                "required": [
+                    "query"
+                ]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "schedule_reminder",
+            "description": "Schedule a persistent date/time or recurring reminder (e.g., 'in 30 minutes', 'tomorrow at 9am', '2026-12-21 10:00').",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "message": {
+                        "type": "string",
+                        "description": "What to remind the user about."
+                    },
+                    "when": {
+                        "type": "string",
+                        "description": "Natural language time or ISO datetime (e.g. 'in 20 minutes', 'tomorrow at 9am')."
+                    },
+                    "recurrence": {
+                        "type": "string",
+                        "enum": [
+                            "once",
+                            "daily",
+                            "weekly"
+                        ],
+                        "description": "Recurrence pattern (defaults to 'once')."
+                    }
+                },
+                "required": [
+                    "message",
+                    "when"
+                ]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "web_fetch",
+            "description": "Fetch and extract the readable text content of a public web page URL.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {
+                        "type": "string",
+                        "description": "Public http:// or https:// URL to read."
+                    },
+                    "max_chars": {
+                        "type": "integer",
+                        "description": "Maximum characters to return (default 8000)."
+                    }
+                },
+                "required": [
+                    "url"
+                ]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "analyze_data",
+            "description": "Analyze a local CSV or Excel (.xlsx) file: summary statistics, groupby aggregations, correlations, or dark-themed PNG charts.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Path to .csv or .xlsx file."
+                    },
+                    "operation": {
+                        "type": "string",
+                        "enum": [
+                            "summary",
+                            "groupby",
+                            "correlation",
+                            "chart"
+                        ],
+                        "description": "Analysis operation (defaults to 'summary')."
+                    },
+                    "group_by": {
+                        "type": "string",
+                        "description": "Column name to group by (for operation='groupby')."
+                    },
+                    "value_col": {
+                        "type": "string",
+                        "description": "Numeric column to aggregate (for operation='groupby')."
+                    },
+                    "chart_type": {
+                        "type": "string",
+                        "enum": [
+                            "bar",
+                            "line",
+                            "hist",
+                            "scatter",
+                            "pie"
+                        ]
+                    },
+                    "chart_x": {
+                        "type": "string"
+                    },
+                    "chart_y": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "path"
+                ]
             }
         }
     }

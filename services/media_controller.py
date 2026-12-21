@@ -38,6 +38,7 @@ _QUESTION_PREFIXES = (
 _CREATE_VERBS = (
     "generate", "create", "make", "produce", "render", "draw", "paint",
     "animate", "build", "design", "illustrate", "show me an image", "show me a video",
+    "turn ", "convert ", "transform ", "reimagine", "restyle", "live action",
 )
 
 _REFINE_CUES = (
@@ -56,12 +57,14 @@ class IntentResult:
     style_preset: str = "Cinematic 3D Animation"
     aspect_ratio: str = "16:9"
     clarification: str = ""
+    references: list | None = None
 
 
 def classify_media_intent(
     text: str,
     active_project_id: str = "",
     last_image_path: str = "",
+    has_image_attachment: bool = False,
 ) -> IntentResult:
     """Distinguish conversational questions from genuine media generation / refinement requests."""
     raw = (text or "").strip()
@@ -103,12 +106,15 @@ def classify_media_intent(
     )
 
     if not mentions_video and not mentions_image:
-        if len(raw.split()) <= 5 and any(w in low for w in ("something", "media", "art")):
+        if has_image_attachment and has_create:
+            mentions_image = True
+        elif len(raw.split()) <= 5 and any(w in low for w in ("something", "media", "art")):
             return IntentResult(
                 intent="clarify",
                 clarification="Would you like me to generate an **image** or a **video**, and what style/subject should I use?",
             )
-        return IntentResult(intent="normal_chat")
+        else:
+            return IntentResult(intent="normal_chat")
 
     # Extract duration if mentioned (e.g. "30 seconds", "45s")
     dur = 30.0
@@ -140,7 +146,7 @@ def classify_media_intent(
         )
 
     return IntentResult(
-        intent="image_gen",
+        intent="image_edit" if has_image_attachment else "image_gen",
         prompt=raw,
         title=raw[:44].strip(),
         style_preset=style,
@@ -200,6 +206,8 @@ class MediaController:
             "style_preset": intent_res.style_preset,
             "aspect_ratio": intent_res.aspect_ratio,
         }
+        if intent_res.references:
+            plan["references"] = list(intent_res.references)
         return self.job_store.create_job(
             job_type=intent_res.intent,
             user_request=intent_res.prompt,
@@ -246,8 +254,20 @@ class MediaController:
             for r in plan.get("references", [])
             if isinstance(r, dict) and r.get("path")
         ]
+        effective_request = job.user_request
+        if refs and os.path.exists(refs[0].path):
+            try:
+                from services.llm_client import LLMClient
+                desc = LLMClient().analyze_image(
+                    refs[0].path,
+                    "Describe the main subject, character/person appearance, hair, clothing, pose, and setting in plain descriptive text (no JSON, no tool calls, no markdown).",
+                )
+                if desc and not desc.lstrip().startswith("{"):
+                    effective_request = f"{job.user_request}. Subject details from reference image: {desc.strip()}"
+            except Exception:
+                pass
         processed = process_media_request(
-            job.user_request,
+            effective_request,
             media_type="image",
             explicit_style=plan.get("style_preset", ""),
             prompt_mode=plan.get("prompt_mode", "Direct"),

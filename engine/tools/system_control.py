@@ -356,34 +356,28 @@ class SystemControl:
             if u not in image_urls and len(image_urls) < 3:
                 image_urls.append(u)
 
-        # 2. Google Search (HTML extraction: titles, snippets, and images)
+        # 2. DuckDuckGo HTML Search (fast, non-JS-gated titles & snippets)
         try:
-            resp = httpx.get(
-                "https://www.google.com/search",
-                params={"q": q_clean, "hl": "en", "num": "6"},
+            ddg_resp = httpx.post(
+                "https://html.duckduckgo.com/html/",
+                data={"q": q_clean},
                 headers=headers,
-                timeout=10,
+                timeout=8,
                 follow_redirects=True,
             )
-            body = resp.text or ""
-            titles = re.findall(r"<h3[^>]*>(.*?)</h3>", body, re.DOTALL)
-            snippets = re.findall(
-                r'class="(?:VwiC3b|BNeawe s3v9rd AP7Wnd)[^"]*"[^>]*>(.*?)</div>',
-                body,
-                re.DOTALL,
-            )
-            for idx, raw_snip in enumerate(snippets[:4]):
-                snip = html.unescape(re.sub(r"<[^>]+>", " ", raw_snip))
-                snip = " ".join(snip.split()).strip()
-                if not snip or len(snip) < 20:
-                    continue
-                title = ""
-                if idx < len(titles):
-                    title = html.unescape(re.sub(r"<[^>]+>", "", titles[idx])).strip()
-                results.append(f"{len(results) + 1}. {title}: {snip}" if title else f"{len(results) + 1}. {snip}")
-
-            for img_match in re.findall(r'<img[^>]+src="(https://[^"]+)"', body):
-                _add_image(img_match)
+            if ddg_resp.status_code == 200 and ddg_resp.text:
+                body = ddg_resp.text
+                titles = re.findall(r'class="result__a"[^>]*>(.*?)</a>', body, re.DOTALL | re.IGNORECASE)
+                snippets = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', body, re.DOTALL | re.IGNORECASE)
+                for idx, raw_snip in enumerate(snippets[:6]):
+                    snip = html.unescape(re.sub(r"<[^>]+>", " ", raw_snip))
+                    snip = " ".join(snip.split()).strip()
+                    if not snip or len(snip) < 15:
+                        continue
+                    title = ""
+                    if idx < len(titles):
+                        title = html.unescape(re.sub(r"<[^>]+>", "", titles[idx])).strip()
+                    results.append(f"{len(results) + 1}. {title}: {snip}" if title else f"{len(results) + 1}. {snip}")
         except Exception:
             pass
 
@@ -439,7 +433,7 @@ class SystemControl:
 
         parts = []
         if results:
-            parts.append("Results:\n" + "\n".join(results[:4]))
+            parts.append("Results:\n" + "\n".join(results[:6]))
         if image_urls:
             parts.append("Images:\n" + "\n".join(f"- {u}" for u in image_urls))
         return "\n\n".join(parts)

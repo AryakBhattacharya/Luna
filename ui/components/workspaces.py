@@ -228,7 +228,15 @@ class HomeWorkspace(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if not self.isVisible():
+            return
         w = event.size().width()
+        cols = 4 if w >= 720 else (2 if w >= 420 else 1)
+        self._relayout_cards(cols)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        w = self.width()
         cols = 4 if w >= 720 else (2 if w >= 420 else 1)
         self._relayout_cards(cols)
 
@@ -266,12 +274,19 @@ class AgentsWorkspace(QWidget):
 
 
 class WorkflowsWorkspace(QWidget):
-    """04 Workflows workspace."""
+    """04 Workflows workspace backed by SQLite MemoryStore & SchedulerService."""
 
     run_workflow_requested = pyqtSignal(str, str)
 
-    def __init__(self, parent=None):
+    BUILTIN_TEMPLATES = [
+        ("Morning Briefing", "Fetch weather -> List today's Calendar events -> Summarize unread Gmail & Tasks"),
+        ("Workspace Git Digest", "Run git status & recent git log in active workspace -> Summarize pending changes"),
+        ("Inbox Triage", "List unread Gmail messages -> Categorize urgent items -> Draft suggested replies"),
+    ]
+
+    def __init__(self, memory_store=None, parent=None):
         super().__init__(parent)
+        self.memory_store = memory_store
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
 
@@ -282,7 +297,7 @@ class WorkflowsWorkspace(QWidget):
 
         hdr, new_btn = _page_header(
             "Workflows",
-            "Build multi-step AI workflows to automate complex tasks.",
+            "Build and schedule multi-step AI workflows to automate recurring tasks.",
             "+ New Workflow",
         )
         new_btn.clicked.connect(self._create_workflow)
@@ -304,7 +319,7 @@ class WorkflowsWorkspace(QWidget):
         layout.addLayout(tabs_row)
 
         self._active_tab = "My Workflows"
-        self._workflows = []
+        self._fallback_workflows = []
 
         self.cards_layout = QVBoxLayout()
         self.cards_layout.setSpacing(10)
@@ -318,13 +333,65 @@ class WorkflowsWorkspace(QWidget):
         self._active_tab = name
         self._refresh()
 
+    def _get_workflows(self) -> list:
+        if self.memory_store is not None:
+            return self.memory_store.list_workflows()
+        return self._fallback_workflows
+
     def _refresh(self):
         while self.cards_layout.count():
             item = self.cards_layout.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
 
-        if not self._workflows:
+        if self._active_tab == "Templates":
+            for name, steps in self.BUILTIN_TEMPLATES:
+                card = QFrame()
+                card.setObjectName("lunaCard")
+                row = QHBoxLayout(card)
+                row.setContentsMargins(16, 14, 16, 14)
+                row.setSpacing(12)
+                col = QVBoxLayout()
+                t = QLabel(name)
+                t.setStyleSheet("font-size: 11pt; font-weight: 700; color: #F4F3FA; background: transparent;")
+                col.addWidget(t)
+                s = QLabel(steps)
+                s.setWordWrap(True)
+                s.setStyleSheet("font-size: 9pt; color: #A6A8BC; background: transparent;")
+                col.addWidget(s)
+                row.addLayout(col, 1)
+                use_btn = QPushButton("+ Use Template")
+                use_btn.setObjectName("secondaryBtn")
+                use_btn.clicked.connect(lambda _, n=name, st=steps: self._use_template(n, st))
+                row.addWidget(use_btn)
+                self.cards_layout.addWidget(card)
+            return
+
+        if self._active_tab == "Runs":
+            runs = self.memory_store.list_workflow_runs() if self.memory_store is not None else []
+            if not runs:
+                lbl = QLabel("No workflow runs recorded yet.")
+                lbl.setStyleSheet("color: #A6A8BC; padding: 14px;")
+                self.cards_layout.addWidget(lbl)
+                return
+            for r in runs:
+                card = QFrame()
+                card.setObjectName("lunaCard")
+                col = QVBoxLayout(card)
+                col.setContentsMargins(16, 12, 16, 12)
+                t = QLabel(f"{r['workflow_name']}  •  {r['status']}  •  {r['started_at'][:19]}")
+                t.setStyleSheet("font-weight: 600; color: #F4F3FA; background: transparent;")
+                col.addWidget(t)
+                if r.get("output_preview"):
+                    p = QLabel(r["output_preview"])
+                    p.setWordWrap(True)
+                    p.setStyleSheet("font-size: 8.5pt; color: #A6A8BC; background: transparent;")
+                    col.addWidget(p)
+                self.cards_layout.addWidget(card)
+            return
+
+        workflows = self._get_workflows()
+        if not workflows:
             empty = QFrame()
             empty.setObjectName("lunaPanel")
             el = QVBoxLayout(empty)
@@ -333,16 +400,14 @@ class WorkflowsWorkspace(QWidget):
             t = QLabel("No workflows yet")
             t.setStyleSheet("font-size: 11pt; font-weight: 600; color: #F4F3FA; background: transparent;")
             el.addWidget(t)
-            s = QLabel("Click '+ New Workflow' to define a multi-step prompt pipeline you can run on demand.")
+            s = QLabel("Click '+ New Workflow' or pick a preset from the Templates tab.")
             s.setWordWrap(True)
             s.setStyleSheet("font-size: 9pt; color: #A6A8BC; background: transparent;")
             el.addWidget(s)
             self.cards_layout.addWidget(empty)
             return
 
-        for idx, wf in enumerate(self._workflows):
-            if self._active_tab == "Templates" and wf["tab"] != "Templates":
-                continue
+        for idx, wf in enumerate(workflows):
             card = QFrame()
             card.setObjectName("lunaCard")
             row = QHBoxLayout(card)
@@ -351,7 +416,9 @@ class WorkflowsWorkspace(QWidget):
 
             col = QVBoxLayout()
             col.setSpacing(4)
-            title = QLabel(wf["name"])
+            sched = wf.get("schedule_type", "manual")
+            sched_badge = f" [{sched}: {wf.get('schedule_value', '')}]" if sched != "manual" else ""
+            title = QLabel(f"{wf['name']}{sched_badge}")
             title.setStyleSheet("font-size: 11pt; font-weight: 700; color: #F4F3FA; background: transparent;")
             col.addWidget(title)
 
@@ -363,52 +430,94 @@ class WorkflowsWorkspace(QWidget):
 
             run_btn = QPushButton("▶ Run")
             run_btn.setObjectName("secondaryBtn")
-            run_btn.clicked.connect(lambda _, w=wf: self.run_workflow_requested.emit(w["name"], w["steps"]))
+            run_btn.clicked.connect(lambda _, w=wf: self._trigger_workflow(w))
             row.addWidget(run_btn)
 
             del_btn = QPushButton("✕")
             del_btn.setObjectName("iconBtn")
             del_btn.setFixedSize(32, 32)
             del_btn.setToolTip("Delete workflow")
-            del_btn.clicked.connect(lambda _, i=idx: self._delete_workflow(i))
+            del_btn.clicked.connect(lambda _, w=wf, i=idx: self._delete_workflow(w, i))
             row.addWidget(del_btn)
 
             self.cards_layout.addWidget(card)
 
-    def _delete_workflow(self, idx: int):
-        if 0 <= idx < len(self._workflows):
-            self._workflows.pop(idx)
-            self._refresh()
+    def _trigger_workflow(self, wf: dict):
+        if self.memory_store is not None and wf.get("id"):
+            self.memory_store.record_workflow_run(wf["id"], wf["name"], status="started")
+        self.run_workflow_requested.emit(wf["name"], wf["steps"])
+
+    def _use_template(self, name: str, steps: str):
+        if self.memory_store is not None:
+            self.memory_store.create_workflow(name, steps, schedule_type="manual")
+        else:
+            self._fallback_workflows.insert(0, {"id": "", "name": name, "steps": steps, "schedule_type": "manual"})
+        self._active_tab = "My Workflows"
+        self._tab_group.buttons()[0].setChecked(True)
+        self._refresh()
+
+    def _delete_workflow(self, wf: dict, idx: int):
+        if self.memory_store is not None and wf.get("id"):
+            self.memory_store.delete_workflow(wf["id"])
+        elif 0 <= idx < len(self._fallback_workflows):
+            self._fallback_workflows.pop(idx)
+        self._refresh()
 
     def _create_workflow(self):
         name, ok = QInputDialog.getText(self, "New Workflow", "Workflow name:")
         if not ok or not name.strip():
             return
         steps, ok2 = QInputDialog.getText(
-            self, "New Workflow", "Steps (e.g. Ingest → Analyze → Report):",
-            text="Trigger → Analyze → Output"
+            self, "New Workflow", "Steps (e.g. Ingest -> Analyze -> Report):",
+            text="Trigger -> Analyze -> Output"
         )
-        if ok2:
-            self._workflows.insert(0, {
+        if not ok2:
+            return
+        sched, ok3 = QInputDialog.getItem(
+            self,
+            "Schedule (Optional)",
+            "When should this workflow run?",
+            ["Manual only", "Daily at 09:00", "Every 60 minutes"],
+            0,
+            False,
+        )
+        stype, sval, nxt = "manual", "", ""
+        if ok3 and sched != "Manual only":
+            from services.scheduler_service import compute_next_run
+            if "Daily" in sched:
+                stype, sval = "daily_at", "09:00"
+            else:
+                stype, sval = "interval_minutes", "60"
+            nxt = compute_next_run(stype, sval)
+
+        if self.memory_store is not None:
+            self.memory_store.create_workflow(
+                name.strip(),
+                steps.strip() or "Trigger -> AI/Agent -> Output",
+                schedule_type=stype,
+                schedule_value=sval,
+                next_run_at=nxt,
+            )
+        else:
+            self._fallback_workflows.insert(0, {
+                "id": "",
                 "name": name.strip(),
-                "steps": steps.strip() or "Trigger → AI/Agent → Output",
-                "status": "Ready",
-                "meta": "Just created",
-                "tab": "My Workflows",
-                "progress": 0,
+                "steps": steps.strip() or "Trigger -> AI/Agent -> Output",
+                "schedule_type": stype,
+                "schedule_value": sval,
             })
-            self._refresh()
+        self._refresh()
 
 
 class KnowledgeWorkspace(QWidget):
-    """05 Knowledge Base workspace wired to linked directories & memory facts."""
+    """05 Knowledge Base workspace wired to persistent RAG index, linked directories & memory facts."""
 
     link_folder_requested = pyqtSignal()
+    _index_finished = pyqtSignal(str)
 
     def __init__(self, memory_store, parent=None):
         super().__init__(parent)
         self.memory_store = memory_store
-        self._custom_files = []
         self._filter = "All"
 
         outer = QVBoxLayout(self)
@@ -425,7 +534,18 @@ class KnowledgeWorkspace(QWidget):
             "+ Add Knowledge",
         )
         add_btn.clicked.connect(self._add_knowledge)
+        self.reindex_btn = QPushButton("↻ Re-index")
+        self.reindex_btn.setObjectName("secondaryBtn")
+        self.reindex_btn.setMinimumHeight(34)
+        self.reindex_btn.setToolTip("Index linked folders, documents, and past chats")
+        self.reindex_btn.clicked.connect(self._reindex_all)
+        hdr.addWidget(self.reindex_btn, 0, Qt.AlignmentFlag.AlignTop)
         layout.addLayout(hdr)
+
+        self.status_lbl = QLabel("")
+        self.status_lbl.setStyleSheet("font-size: 8.5pt; color: #A78BFA;")
+        self.status_lbl.hide()
+        layout.addWidget(self.status_lbl)
 
         filter_row = QHBoxLayout()
         filter_row.setSpacing(8)
@@ -452,20 +572,77 @@ class KnowledgeWorkspace(QWidget):
         layout.addStretch()
 
         outer.addWidget(_make_scroll_page(content))
+        self._index_finished.connect(self._on_index_finished)
         self.refresh()
 
     def _set_filter(self, cat: str):
         self._filter = cat
         self.refresh()
 
+    def _on_index_finished(self, msg: str):
+        self.reindex_btn.setEnabled(True)
+        if msg:
+            self.status_lbl.setText(msg)
+            self.status_lbl.show()
+        self.refresh()
+
     def _add_knowledge(self):
         path, _ = QFileDialog.getOpenFileName(
             self, "Add Knowledge Document", "",
-            "Documents (*.pdf *.txt *.md *.csv *.json *.py);;All Files (*.*)"
+            "Documents (*.pdf *.docx *.xlsx *.xlsm *.pptx *.txt *.md *.csv *.py *.js *.ts *.json *.yaml *.yml);;All Files (*.*)"
         )
         if path:
-            self._custom_files.append(path)
+            import threading
+            from services.knowledge_index import KnowledgeIndexer
+
+            self.status_lbl.setText(f"Indexing {os.path.basename(path)}...")
+            self.status_lbl.show()
+
+            def _run():
+                res = KnowledgeIndexer(self.memory_store).index_file(path, source_type="document", force=True)
+                if res.get("status") == "error":
+                    self._index_finished.emit(f"Index error: {res.get('error', 'unknown')}")
+                else:
+                    self._index_finished.emit(f"Indexed {os.path.basename(path)} ({res.get('chunks', 0)} chunks).")
+
+            threading.Thread(target=_run, daemon=True).start()
+
+    def _reindex_all(self):
+        import threading
+        from services.knowledge_index import KnowledgeIndexer
+
+        self.reindex_btn.setEnabled(False)
+        self.status_lbl.setText("Indexing documents, linked folders, and past chats...")
+        self.status_lbl.show()
+
+        def _run():
+            indexer = KnowledgeIndexer(self.memory_store)
+            for doc in self.memory_store.list_knowledge_documents(source_type="document"):
+                if doc.get("path"):
+                    indexer.index_file(doc["path"], source_type="document", force=True)
+            f_stats = indexer.index_linked_directories()
+            c_count = indexer.index_chat_sessions()
+            self._index_finished.emit(
+                f"Index up to date • {f_stats['indexed']} folder file(s) updated, {c_count} chat(s) indexed."
+            )
+
+        threading.Thread(target=_run, daemon=True).start()
+
+    def _remove_document(self, doc_id: str):
+        self.memory_store.remove_knowledge_document(doc_id)
+        self.refresh()
+
+    def _edit_fact(self, key: str, current_val: str):
+        new_val, ok = QInputDialog.getText(
+            self, "Edit Fact", f"Value for '{key}':", text=current_val
+        )
+        if ok and new_val.strip():
+            self.memory_store.set_fact(key, new_val.strip())
             self.refresh()
+
+    def _delete_fact(self, key: str):
+        self.memory_store.delete_fact(key)
+        self.refresh()
 
     def refresh(self):
         while self.items_layout.count():
@@ -478,16 +655,24 @@ class KnowledgeWorkspace(QWidget):
 
         if self._filter in ("All", "Folders"):
             for d in self.memory_store.get_linked_directories():
-                entries.append(("📁", d["label"], f"Project Folder • {d['path']}", "Folders", d["path"]))
+                entries.append(("📁", d["label"], f"Project Folder • {d['path']}", "Folders", d["path"], "", None))
 
         if self._filter in ("All", "Documents"):
-            for f in self._custom_files:
-                sz = os.path.getsize(f) if os.path.exists(f) else 0
-                entries.append(("📄", os.path.basename(f), f"Document • {sz // 1024} KB • {f}", "Documents", f))
+            for doc in self.memory_store.list_knowledge_documents(source_type="document"):
+                p = doc.get("path", "")
+                sz = (os.path.getsize(p) // 1024) if p and os.path.exists(p) else 0
+                status = doc.get("status", "indexed")
+                chunks = doc.get("chunk_count", 0)
+                sub = (
+                    f"Error: {doc.get('error', '')} • {p}"
+                    if status == "error"
+                    else f"Indexed • {chunks} chunks • {sz} KB • {p}"
+                )
+                entries.append(("📄", doc.get("title", os.path.basename(p)), sub, "Documents", p, doc.get("id", ""), None))
 
         if self._filter in ("All", "Facts"):
             for k, v in self.memory_store.get_all_facts().items():
-                entries.append(("✦", f"{k}: {v}", "Saved Personal Knowledge", "Facts", ""))
+                entries.append(("✦", f"{k}: {v}", "Saved Personal Knowledge", "Facts", "", "", (k, v)))
 
         if not entries:
             empty = QLabel("No knowledge sources match this view. Link a project folder or click '+ Add Knowledge'.")
@@ -496,7 +681,7 @@ class KnowledgeWorkspace(QWidget):
             self.items_layout.addWidget(empty)
             return
 
-        for icon, title, subtitle, _cat, path in entries:
+        for icon, title, subtitle, _cat, path, doc_id, fact_pair in entries:
             if q and q not in title.lower() and q not in subtitle.lower():
                 continue
             card = QFrame()
@@ -526,6 +711,30 @@ class KnowledgeWorkspace(QWidget):
                 open_btn.setObjectName("secondaryBtn")
                 open_btn.clicked.connect(lambda _, p=path: os.startfile(p))
                 row.addWidget(open_btn)
+
+            if doc_id:
+                rem_btn = QPushButton("✕")
+                rem_btn.setObjectName("iconBtn")
+                rem_btn.setFixedSize(28, 28)
+                rem_btn.setToolTip("Remove from Knowledge Base")
+                rem_btn.clicked.connect(lambda _, did=doc_id: self._remove_document(did))
+                row.addWidget(rem_btn)
+
+            if fact_pair:
+                fk, fv = fact_pair
+                edit_btn = QPushButton("✎")
+                edit_btn.setObjectName("iconBtn")
+                edit_btn.setFixedSize(28, 28)
+                edit_btn.setToolTip("Edit fact")
+                edit_btn.clicked.connect(lambda _, k=fk, v=fv: self._edit_fact(k, v))
+                row.addWidget(edit_btn)
+
+                del_btn = QPushButton("✕")
+                del_btn.setObjectName("iconBtn")
+                del_btn.setFixedSize(28, 28)
+                del_btn.setToolTip("Delete fact")
+                del_btn.clicked.connect(lambda _, k=fk: self._delete_fact(k))
+                row.addWidget(del_btn)
 
             self.items_layout.addWidget(card)
 
@@ -664,7 +873,15 @@ class ToolsWorkspace(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if not self.isVisible():
+            return
         w = event.size().width()
+        cols = 3 if w >= 760 else (2 if w >= 480 else 1)
+        self._rebuild_grid(cols)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        w = self.width()
         cols = 3 if w >= 760 else (2 if w >= 480 else 1)
         self._rebuild_grid(cols)
 

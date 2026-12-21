@@ -110,6 +110,8 @@ class MemoryStore:
                 conn.execute("ALTER TABLE sessions ADD COLUMN model_override TEXT DEFAULT ''")
             if "pinned" not in sess_cols:
                 conn.execute("ALTER TABLE sessions ADD COLUMN pinned INTEGER DEFAULT 0")
+            if "summary" not in sess_cols:
+                conn.execute("ALTER TABLE sessions ADD COLUMN summary TEXT DEFAULT ''")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS messages (
@@ -192,6 +194,89 @@ class MemoryStore:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS knowledge_documents (
+                    id TEXT PRIMARY KEY,
+                    source_key TEXT NOT NULL UNIQUE,
+                    source_type TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    path TEXT DEFAULT '',
+                    file_hash TEXT DEFAULT '',
+                    mtime REAL DEFAULT 0.0,
+                    chunk_count INTEGER DEFAULT 0,
+                    status TEXT DEFAULT 'indexed',
+                    error TEXT DEFAULT '',
+                    indexed_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS knowledge_chunks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    doc_id TEXT NOT NULL,
+                    chunk_index INTEGER NOT NULL,
+                    content TEXT NOT NULL,
+                    metadata_json TEXT DEFAULT '{}',
+                    FOREIGN KEY (doc_id) REFERENCES knowledge_documents(id) ON DELETE CASCADE
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_kchunks_doc ON knowledge_chunks(doc_id)"
+            )
+            self._has_fts5 = False
+            try:
+                conn.execute(
+                    """
+                    CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_chunks_fts
+                    USING fts5(chunk_id UNINDEXED, doc_id UNINDEXED, title, content)
+                    """
+                )
+                self._has_fts5 = True
+            except sqlite3.OperationalError:
+                self._has_fts5 = False
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS workflows (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    steps TEXT NOT NULL,
+                    schedule_type TEXT DEFAULT 'manual',
+                    schedule_value TEXT DEFAULT '',
+                    enabled INTEGER DEFAULT 1,
+                    next_run_at TEXT DEFAULT '',
+                    last_run_at TEXT DEFAULT '',
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS workflow_runs (
+                    id TEXT PRIMARY KEY,
+                    workflow_id TEXT NOT NULL,
+                    workflow_name TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    output_preview TEXT DEFAULT '',
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT DEFAULT ''
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS scheduled_reminders (
+                    id TEXT PRIMARY KEY,
+                    message TEXT NOT NULL,
+                    remind_at TEXT NOT NULL,
+                    recurrence TEXT DEFAULT 'once',
+                    fired INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
 
     def create_session(self, title: str = "New Chat", workspace_path: str = "") -> str:
         sid = uuid.uuid4().hex[:12]
@@ -265,6 +350,55 @@ class MemoryStore:
                 "UPDATE sessions SET pinned = ?, updated_at = ? WHERE id = ?",
                 (1 if pinned else 0, self._now(), session_id),
             )
+
+    def get_session_summary(self, session_id: str) -> str:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(summary, '') FROM sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+        return row[0] if row else ""
+
+    def set_session_summary(self, session_id: str, summary: str):
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE sessions SET summary = ? WHERE id = ?",
+                ((summary or "").strip(), session_id),
+            )
+
+    def export_session(self, session_id: str, fmt: str = "md") -> str:
+        import json as _json
+
+        with self._connect() as conn:
+            s_row = conn.execute(
+                "SELECT id, title, workspace_path, created_at, updated_at, COALESCE(summary, '') FROM sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+        msgs = self.get_session_messages(session_id, limit=5000)
+        title = s_row[1] if s_row else session_id
+        if (fmt or "md").lower() == "json":
+            return _json.dumps(
+                {
+                    "id": session_id,
+                    "title": title,
+                    "workspace_path": s_row[2] if s_row else "",
+                    "created_at": s_row[3] if s_row else "",
+                    "updated_at": s_row[4] if s_row else "",
+                    "summary": s_row[5] if s_row else "",
+                    "messages": msgs,
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+
+        lines = [f"# {title}", ""]
+        if s_row and s_row[5]:
+            lines.extend([f"> **Summary:** {s_row[5]}", ""])
+        for m in msgs:
+            speaker = "**You**" if m["role"] == "user" else "**Luna**"
+            lines.append(f"{speaker}: {m['content']}")
+            lines.append("")
+        return "\n".join(lines)
 
     def update_session_title(self, session_id: str, title: str):
         with self._connect() as conn:
@@ -601,6 +735,142 @@ class MemoryStore:
                 out.append(len(q_set & d_set) / denom)
             return out
 
+    # =========================================
+    # Workflows & Scheduled Reminders
+    # =========================================
+
+    def create_workflow(
+        self,
+        name: str,
+        steps: str,
+        schedule_type: str = "manual",
+        schedule_value: str = "",
+        next_run_at: str = "",
+    ) -> str:
+        wid = uuid.uuid4().hex[:12]
+        now = self._now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO workflows
+                (id, name, steps, schedule_type, schedule_value, enabled, next_run_at, last_run_at, created_at)
+                VALUES (?, ?, ?, ?, ?, 1, ?, '', ?)
+                """,
+                (wid, name.strip(), steps.strip(), schedule_type, schedule_value, next_run_at, now),
+            )
+        return wid
+
+    def list_workflows(self) -> list:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, name, steps, schedule_type, schedule_value, enabled, next_run_at, last_run_at, created_at
+                FROM workflows ORDER BY created_at DESC
+                """
+            ).fetchall()
+        return [
+            {
+                "id": r[0], "name": r[1], "steps": r[2],
+                "schedule_type": r[3], "schedule_value": r[4],
+                "enabled": bool(r[5]), "next_run_at": r[6],
+                "last_run_at": r[7], "created_at": r[8],
+            }
+            for r in rows
+        ]
+
+    def delete_workflow(self, workflow_id: str):
+        with self._connect() as conn:
+            conn.execute("DELETE FROM workflows WHERE id = ?", (workflow_id,))
+
+    def update_workflow_run_times(self, workflow_id: str, last_run_at: str, next_run_at: str):
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE workflows SET last_run_at = ?, next_run_at = ? WHERE id = ?",
+                (last_run_at, next_run_at, workflow_id),
+            )
+
+    def record_workflow_run(
+        self,
+        workflow_id: str,
+        workflow_name: str,
+        status: str = "completed",
+        output_preview: str = "",
+    ) -> str:
+        rid = uuid.uuid4().hex[:12]
+        now = self._now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO workflow_runs (id, workflow_id, workflow_name, status, output_preview, started_at, finished_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (rid, workflow_id, workflow_name, status, (output_preview or "")[:500], now, now),
+            )
+        return rid
+
+    def list_workflow_runs(self, limit: int = 30) -> list:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, workflow_id, workflow_name, status, output_preview, started_at, finished_at
+                FROM workflow_runs ORDER BY started_at DESC LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+        return [
+            {
+                "id": r[0], "workflow_id": r[1], "workflow_name": r[2],
+                "status": r[3], "output_preview": r[4],
+                "started_at": r[5], "finished_at": r[6],
+            }
+            for r in rows
+        ]
+
+    def create_reminder(self, message: str, remind_at_iso: str, recurrence: str = "once") -> str:
+        rid = uuid.uuid4().hex[:12]
+        now = self._now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO scheduled_reminders (id, message, remind_at, recurrence, fired, created_at)
+                VALUES (?, ?, ?, ?, 0, ?)
+                """,
+                (rid, message.strip(), remind_at_iso, recurrence or "once", now),
+            )
+        return rid
+
+    def list_reminders(self, include_fired: bool = False) -> list:
+        with self._connect() as conn:
+            sql = "SELECT id, message, remind_at, recurrence, fired, created_at FROM scheduled_reminders"
+            if not include_fired:
+                sql += " WHERE fired = 0"
+            sql += " ORDER BY remind_at ASC"
+            rows = conn.execute(sql).fetchall()
+        return [
+            {
+                "id": r[0], "message": r[1], "remind_at": r[2],
+                "recurrence": r[3], "fired": bool(r[4]), "created_at": r[5],
+            }
+            for r in rows
+        ]
+
+    def mark_reminder_fired(self, reminder_id: str, next_remind_at: str = None):
+        with self._connect() as conn:
+            if next_remind_at:
+                conn.execute(
+                    "UPDATE scheduled_reminders SET remind_at = ? WHERE id = ?",
+                    (next_remind_at, reminder_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE scheduled_reminders SET fired = 1 WHERE id = ?",
+                    (reminder_id,),
+                )
+
+    def delete_reminder(self, reminder_id: str):
+        with self._connect() as conn:
+            conn.execute("DELETE FROM scheduled_reminders WHERE id = ?", (reminder_id,))
+
     @staticmethod
     def _perceived_time(iso_ts: str) -> str:
         try:
@@ -779,3 +1049,344 @@ class MemoryStore:
         if not selected:
             return ""
         return "Relevant Conversational Memories:\n" + "\n".join(selected)
+
+    # =========================================
+    # Knowledge Base & RAG Storage
+    # =========================================
+
+    def upsert_knowledge_document(
+        self,
+        source_key: str,
+        source_type: str,
+        title: str,
+        path: str = "",
+        file_hash: str = "",
+        mtime: float = 0.0,
+        status: str = "indexed",
+        error: str = "",
+    ) -> str:
+        now = self._now()
+        new_id = uuid.uuid4().hex[:12]
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO knowledge_documents
+                (id, source_key, source_type, title, path, file_hash, mtime, chunk_count, status, error, indexed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                ON CONFLICT(source_key) DO UPDATE SET
+                    source_type = excluded.source_type,
+                    title = excluded.title,
+                    path = excluded.path,
+                    file_hash = excluded.file_hash,
+                    mtime = excluded.mtime,
+                    status = excluded.status,
+                    error = excluded.error,
+                    indexed_at = excluded.indexed_at
+                """,
+                (new_id, source_key, source_type, title, path, file_hash, float(mtime), status, error, now),
+            )
+            row = conn.execute(
+                "SELECT id FROM knowledge_documents WHERE source_key = ?",
+                (source_key,),
+            ).fetchone()
+            return row[0] if row else new_id
+
+    def replace_knowledge_chunks(self, doc_id: str, chunks: list) -> int:
+        import json as _json
+
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT title FROM knowledge_documents WHERE id = ?",
+                (doc_id,),
+            ).fetchone()
+            title = row[0] if row else ""
+
+            conn.execute("DELETE FROM knowledge_chunks WHERE doc_id = ?", (doc_id,))
+            if getattr(self, "_has_fts5", False):
+                conn.execute("DELETE FROM knowledge_chunks_fts WHERE doc_id = ?", (doc_id,))
+
+            count = 0
+            for idx, ch in enumerate(chunks):
+                content = (ch.get("content") or "").strip()
+                if not content:
+                    continue
+                meta_json = _json.dumps(ch.get("metadata") or {})
+                cur = conn.execute(
+                    "INSERT INTO knowledge_chunks (doc_id, chunk_index, content, metadata_json) VALUES (?, ?, ?, ?)",
+                    (doc_id, idx, content, meta_json),
+                )
+                chunk_id = cur.lastrowid
+                if getattr(self, "_has_fts5", False):
+                    conn.execute(
+                        "INSERT INTO knowledge_chunks_fts (chunk_id, doc_id, title, content) VALUES (?, ?, ?, ?)",
+                        (str(chunk_id), doc_id, title, content),
+                    )
+                count += 1
+
+            conn.execute(
+                "UPDATE knowledge_documents SET chunk_count = ?, indexed_at = ? WHERE id = ?",
+                (count, self._now(), doc_id),
+            )
+            return count
+
+    def get_knowledge_document_by_key(self, source_key: str) -> dict | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT id, source_key, source_type, title, path, file_hash, mtime, chunk_count, status, error, indexed_at
+                FROM knowledge_documents WHERE source_key = ?
+                """,
+                (source_key,),
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "id": row[0], "source_key": row[1], "source_type": row[2],
+            "title": row[3], "path": row[4], "file_hash": row[5],
+            "mtime": row[6], "chunk_count": row[7], "status": row[8],
+            "error": row[9], "indexed_at": row[10],
+        }
+
+    def list_knowledge_documents(self, source_type: str = None) -> list:
+        with self._connect() as conn:
+            if source_type:
+                rows = conn.execute(
+                    """
+                    SELECT id, source_key, source_type, title, path, file_hash, mtime, chunk_count, status, error, indexed_at
+                    FROM knowledge_documents WHERE source_type = ? ORDER BY indexed_at DESC
+                    """,
+                    (source_type,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, source_key, source_type, title, path, file_hash, mtime, chunk_count, status, error, indexed_at
+                    FROM knowledge_documents ORDER BY indexed_at DESC
+                    """
+                ).fetchall()
+        return [
+            {
+                "id": r[0], "source_key": r[1], "source_type": r[2],
+                "title": r[3], "path": r[4], "file_hash": r[5],
+                "mtime": r[6], "chunk_count": r[7], "status": r[8],
+                "error": r[9], "indexed_at": r[10],
+            }
+            for r in rows
+        ]
+
+    def remove_knowledge_document(self, doc_id: str):
+        with self._connect() as conn:
+            conn.execute("DELETE FROM knowledge_chunks WHERE doc_id = ?", (doc_id,))
+            if getattr(self, "_has_fts5", False):
+                conn.execute("DELETE FROM knowledge_chunks_fts WHERE doc_id = ?", (doc_id,))
+            conn.execute("DELETE FROM knowledge_documents WHERE id = ?", (doc_id,))
+
+    def search_knowledge_fts(self, query: str, source_types: list = None, limit: int = 40) -> list:
+        import json as _json
+        import re as _re
+
+        tokens = [t for t in _re.findall(r"[a-zA-Z0-9_]{2,}", query or "")][:10]
+        if not tokens:
+            return []
+
+        results = []
+        with self._connect() as conn:
+            if getattr(self, "_has_fts5", False):
+                fts_query = " OR ".join(f'"{t}"' for t in tokens)
+                sql = """
+                    SELECT c.id, c.doc_id, c.chunk_index, c.content, c.metadata_json,
+                           d.source_type, d.title, d.path, bm25(knowledge_chunks_fts) AS rank
+                    FROM knowledge_chunks_fts f
+                    JOIN knowledge_chunks c ON c.id = CAST(f.chunk_id AS INTEGER)
+                    JOIN knowledge_documents d ON d.id = c.doc_id
+                    WHERE knowledge_chunks_fts MATCH ?
+                """
+                params = [fts_query]
+                if source_types:
+                    placeholders = ",".join("?" for _ in source_types)
+                    sql += f" AND d.source_type IN ({placeholders})"
+                    params.extend(source_types)
+                sql += " ORDER BY rank ASC LIMIT ?"
+                params.append(int(limit))
+                rows = conn.execute(sql, params).fetchall()
+                for r in rows:
+                    try:
+                        meta = _json.loads(r[4] or "{}")
+                    except Exception:
+                        meta = {}
+                    results.append({
+                        "chunk_id": r[0], "doc_id": r[1], "chunk_index": r[2],
+                        "content": r[3], "metadata": meta, "source_type": r[5],
+                        "title": r[6], "path": r[7], "fts_rank": float(r[8]),
+                    })
+                return results
+
+        return self.get_all_knowledge_chunks(source_types=source_types, limit=limit)
+
+    def get_all_knowledge_chunks(self, source_types: list = None, limit: int = 1000) -> list:
+        import json as _json
+
+        with self._connect() as conn:
+            sql = """
+                SELECT c.id, c.doc_id, c.chunk_index, c.content, c.metadata_json,
+                       d.source_type, d.title, d.path
+                FROM knowledge_chunks c
+                JOIN knowledge_documents d ON d.id = c.doc_id
+            """
+            params = []
+            if source_types:
+                placeholders = ",".join("?" for _ in source_types)
+                sql += f" WHERE d.source_type IN ({placeholders})"
+                params.extend(source_types)
+            sql += " ORDER BY d.indexed_at DESC, c.chunk_index ASC LIMIT ?"
+            params.append(int(limit))
+            rows = conn.execute(sql, params).fetchall()
+
+        out = []
+        for r in rows:
+            try:
+                meta = _json.loads(r[4] or "{}")
+            except Exception:
+                meta = {}
+            out.append({
+                "chunk_id": r[0], "doc_id": r[1], "chunk_index": r[2],
+                "content": r[3], "metadata": meta, "source_type": r[5],
+                "title": r[6], "path": r[7], "fts_rank": 0.0,
+            })
+        return out
+
+    # =========================================
+    # Workflows & Scheduled Reminders
+    # =========================================
+
+    def create_workflow(
+        self,
+        name: str,
+        steps: str,
+        schedule_type: str = "manual",
+        schedule_value: str = "",
+        next_run_at: str = "",
+    ) -> str:
+        wid = uuid.uuid4().hex[:12]
+        now = self._now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO workflows
+                (id, name, steps, schedule_type, schedule_value, enabled, next_run_at, last_run_at, created_at)
+                VALUES (?, ?, ?, ?, ?, 1, ?, '', ?)
+                """,
+                (wid, name.strip(), steps.strip(), schedule_type, schedule_value, next_run_at, now),
+            )
+        return wid
+
+    def list_workflows(self) -> list:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, name, steps, schedule_type, schedule_value, enabled, next_run_at, last_run_at, created_at
+                FROM workflows ORDER BY created_at DESC
+                """
+            ).fetchall()
+        return [
+            {
+                "id": r[0], "name": r[1], "steps": r[2],
+                "schedule_type": r[3], "schedule_value": r[4],
+                "enabled": bool(r[5]), "next_run_at": r[6],
+                "last_run_at": r[7], "created_at": r[8],
+            }
+            for r in rows
+        ]
+
+    def delete_workflow(self, workflow_id: str):
+        with self._connect() as conn:
+            conn.execute("DELETE FROM workflows WHERE id = ?", (workflow_id,))
+
+    def update_workflow_run_times(self, workflow_id: str, last_run_at: str, next_run_at: str):
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE workflows SET last_run_at = ?, next_run_at = ? WHERE id = ?",
+                (last_run_at, next_run_at, workflow_id),
+            )
+
+    def record_workflow_run(
+        self,
+        workflow_id: str,
+        workflow_name: str,
+        status: str = "completed",
+        output_preview: str = "",
+    ) -> str:
+        rid = uuid.uuid4().hex[:12]
+        now = self._now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO workflow_runs (id, workflow_id, workflow_name, status, output_preview, started_at, finished_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (rid, workflow_id, workflow_name, status, (output_preview or "")[:500], now, now),
+            )
+        return rid
+
+    def list_workflow_runs(self, limit: int = 30) -> list:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, workflow_id, workflow_name, status, output_preview, started_at, finished_at
+                FROM workflow_runs ORDER BY started_at DESC LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+        return [
+            {
+                "id": r[0], "workflow_id": r[1], "workflow_name": r[2],
+                "status": r[3], "output_preview": r[4],
+                "started_at": r[5], "finished_at": r[6],
+            }
+            for r in rows
+        ]
+
+    def create_reminder(self, message: str, remind_at_iso: str, recurrence: str = "once") -> str:
+        rid = uuid.uuid4().hex[:12]
+        now = self._now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO scheduled_reminders (id, message, remind_at, recurrence, fired, created_at)
+                VALUES (?, ?, ?, ?, 0, ?)
+                """,
+                (rid, message.strip(), remind_at_iso, recurrence or "once", now),
+            )
+        return rid
+
+    def list_reminders(self, include_fired: bool = False) -> list:
+        with self._connect() as conn:
+            sql = "SELECT id, message, remind_at, recurrence, fired, created_at FROM scheduled_reminders"
+            if not include_fired:
+                sql += " WHERE fired = 0"
+            sql += " ORDER BY remind_at ASC"
+            rows = conn.execute(sql).fetchall()
+        return [
+            {
+                "id": r[0], "message": r[1], "remind_at": r[2],
+                "recurrence": r[3], "fired": bool(r[4]), "created_at": r[5],
+            }
+            for r in rows
+        ]
+
+    def mark_reminder_fired(self, reminder_id: str, next_remind_at: str = None):
+        with self._connect() as conn:
+            if next_remind_at:
+                conn.execute(
+                    "UPDATE scheduled_reminders SET remind_at = ? WHERE id = ?",
+                    (next_remind_at, reminder_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE scheduled_reminders SET fired = 1 WHERE id = ?",
+                    (reminder_id,),
+                )
+
+    def delete_reminder(self, reminder_id: str):
+        with self._connect() as conn:
+            conn.execute("DELETE FROM scheduled_reminders WHERE id = ?", (reminder_id,))

@@ -48,10 +48,18 @@ class ConversationManager:
 
         self.app_index = AppIndexer.build_index()
         self.memory_store = MemoryStore()
+        from services.knowledge_index import KnowledgeIndexer, KnowledgeRetriever
+        from services.mcp_client import MCPManager
+        import atexit
+        self.knowledge_indexer = KnowledgeIndexer(self.memory_store)
+        self.knowledge_retriever = KnowledgeRetriever(self.memory_store)
+        self.mcp_manager = MCPManager()
+        atexit.register(self.mcp_manager.shutdown_all)
         self.tool_router = ToolRouter(
             self.app_index,
             memory_store=self.memory_store,
             llm_client=self.llm,
+            mcp_manager=self.mcp_manager,
         )
         self.agent_loop = AgentLoop(
             llm_client=self.llm,
@@ -63,6 +71,7 @@ class ConversationManager:
         self.pattern_memory = PatternMemory.load()
         self.event_logger = EventLogger()
         self.active_workspace = ""
+        self.incognito = False
         self.current_session_id = self.memory_store.create_session("New Chat", workspace_path=self.active_workspace)
         self.history = []
 
@@ -82,14 +91,25 @@ class ConversationManager:
         if self.current_session_id:
             self.memory_store.set_session_model(self.current_session_id, val)
 
+    def set_incognito(self, enabled: bool):
+        self.incognito = bool(enabled)
+
     def new_chat(self, workspace_path: str = None) -> str:
         ws = self.active_workspace if workspace_path is None else workspace_path
         self.active_workspace = ws
         set_tool_workspace(ws)
         self.llm.set_active_model(None, None)
-        self.current_session_id = self.memory_store.create_session("New Chat", workspace_path=ws)
+        self.current_session_id = (
+            "" if self.incognito else self.memory_store.create_session("New Chat", workspace_path=ws)
+        )
         self.history = []
         self.dynamic_state_manager.reset_session_transient()
+        if not self.incognito:
+            threading.Thread(
+                target=self.knowledge_indexer.index_chat_sessions,
+                kwargs={"exclude_session_id": self.current_session_id},
+                daemon=True,
+            ).start()
         return self.current_session_id
 
     def load_session(self, session_id: str) -> list:
@@ -174,6 +194,73 @@ class ConversationManager:
     def set_max_steps(self, max_steps: int):
         self.agent_loop.max_steps = max(1, min(int(max_steps), 15))
 
+    def _get_workspace_instructions(self) -> str:
+        import os
+
+        if not self.active_workspace:
+            return ""
+        luna_md = os.path.join(self.active_workspace, "LUNA.md")
+        if not os.path.isfile(luna_md):
+            return ""
+        try:
+            with open(luna_md, "r", encoding="utf-8", errors="replace") as f:
+                content = f.read(4000).strip()
+            if content:
+                return f"Project Instructions (LUNA.md):\n{content}"
+        except Exception:
+            pass
+        return ""
+
+    def _maybe_summarize_session(self):
+        if self.incognito or not self.current_session_id or len(self.history) < 24:
+            return
+        if len(self.history) % 12 != 0 and self.memory_store.get_session_summary(self.current_session_id):
+            return
+
+        snapshot = list(self.history[:-8])
+        sid = self.current_session_id
+
+        def _run():
+            try:
+                transcript = "\n".join(
+                    f"{'User' if m['role'] == 'user' else 'Luna'}: {m['content'][:400]}"
+                    for m in snapshot[-30:]
+                )
+                msgs = [
+                    {
+                        "role": "system",
+                        "content": "Summarize the key facts, decisions, and open tasks from this conversation in 3-5 concise bullet points.",
+                    },
+                    {"role": "user", "content": transcript},
+                ]
+                summary = self.llm.generate_response(msgs, user_input="summarize", role="factual")
+                if summary and "LLM unavailable" not in summary:
+                    self.memory_store.set_session_summary(sid, summary)
+            except Exception:
+                pass
+
+        threading.Thread(target=_run, daemon=True).start()
+
+    def _persist_turn(
+        self,
+        user_input: str,
+        response_text: str,
+        interaction_type: str,
+        agent_result=None,
+        on_reflection=None,
+    ):
+        self.history.append({"role": "user", "content": user_input})
+        self.history.append({"role": "assistant", "content": response_text})
+        if self.incognito:
+            return
+        self.memory_store.add_message("user", user_input, session_id=self.current_session_id)
+        self.memory_store.add_message("assistant", response_text, session_id=self.current_session_id)
+        self._record_interaction(user_input, response_text, interaction_type, agent_result=agent_result)
+        self._schedule_profile_extraction(user_input, response_text)
+        if interaction_type == "conversation":
+            self._schedule_reflection(user_input, response_text, on_reflection=on_reflection)
+        self._maybe_summarize_session()
+
     def _build_tool_router_prompt(self) -> str:
         now_str = datetime.now().astimezone().isoformat()
         from utils.location import get_current_location
@@ -182,17 +269,19 @@ class ConversationManager:
         profile_summary = self.memory_store.get_profile_summary()
         dirs_summary = self.memory_store.get_linked_directories_summary()
         active_ws = f"Active Project Workspace: {self.active_workspace}\n" if self.active_workspace else ""
+        ws_instructions = self._get_workspace_instructions()
         return (
             "You are Luna's autonomous task planner & tool router. "
             f"Current local datetime: {now_str}. "
             + (f"User location: {loc_str}. " if loc_str else "")
             + (f"\n{active_ws}" if active_ws else "")
+            + (f"\n{ws_instructions}\n" if ws_instructions else "")
             + (f"\n{profile_summary}\n" if profile_summary else "")
             + (f"\n{dirs_summary}\n" if dirs_summary else "")
             + "Use recent conversation context, the active project workspace, the user profile, and linked directories to resolve paths and follow-ups. "
-            "For `web_search`: proactively call `web_search` whenever the user asks about live/current events, "
-            "recent facts, post-cutoff info, weather/prices/scores/versions, or specific verifiable factual lookups "
-            "(e.g., heights, ages, dates, statistics, entities) where live verification improves accuracy. "
+            "For `web_search`: ALWAYS call `web_search` whenever the user asks about live/current events, "
+            "recent facts, release dates, ratings/scores (Rotten Tomatoes, IMDb, etc.), box office, "
+            "weather/prices/scores/versions, or says 'recheck'/'verify'. Never answer factual/release-date/rating queries from memory. "
             "Do NOT call `web_search` for greetings, casual personal chat, pure conceptual/coding explanations, or creative writing. "
             "For all other tools (desktop control, timers, downloading media from links or the clipboard, "
             "files, shell commands, memory, Calendar, Drive, Gmail, Tasks), call them ONLY when clearly requested. "
@@ -221,6 +310,7 @@ class ConversationManager:
                     f"User request: {user_input}\n\n"
                     f"Tool execution log:\n{obs_lines}\n\n"
                     "Extract and present the main information cleanly and accurately in Luna's voice. "
+                    "Always include exact dates, numbers, percentages, and scores present in the tool output rather than vague descriptions. "
                     "Use clean formatting (concise paragraphs or bullet points where helpful), avoid forced analogies or personal references, "
                     "and do not add unnecessary follow-up questions. "
                     "If the tool output includes relevant `Images:` URLs and pictures are helpful for the query, "
@@ -229,7 +319,13 @@ class ConversationManager:
                 ),
             },
         ]
-        return self.llm.generate_response(messages, user_input=user_input, tool_mode=False)
+        use_factual = any(s.tool_name in ("web_search", "web_fetch", "daily_briefing") for s in steps)
+        return self.llm.generate_response(
+            messages,
+            user_input=user_input,
+            tool_mode=False,
+            role="factual" if use_factual else None,
+        )
 
     # =========================================
     # PUBLIC ENTRY POINT
@@ -263,21 +359,15 @@ class ConversationManager:
             if on_step:
                 on_step("Summarizing results...")
             response_text = self._summarize_agent_result(user_input, agent_result)
-            self.history.append({"role": "user", "content": user_input})
-            self.history.append({"role": "assistant", "content": response_text})
-            self.memory_store.add_message("user", user_input, session_id=self.current_session_id)
-            self.memory_store.add_message("assistant", response_text, session_id=self.current_session_id)
-            self._record_interaction(
+            self._persist_turn(
                 user_input, response_text, "tool_execution", agent_result=agent_result
             )
-            self._schedule_profile_extraction(user_input, response_text)
         else:
             response_text = self._handle_conversation_mode(
                 user_input,
                 interrupted_speech=interrupted_speech,
                 on_reflection=on_reflection,
             )
-            self._schedule_profile_extraction(user_input, response_text)
 
         self.last_response = response_text
         return response_text
@@ -349,14 +439,9 @@ class ConversationManager:
                     _, segs = parse_speech_segments(spoken_only)
                     for seg in segs:
                         on_segment(seg)
-                self.history.append({"role": "user", "content": user_input})
-                self.history.append({"role": "assistant", "content": response_text})
-                self.memory_store.add_message("user", user_input, session_id=self.current_session_id)
-                self.memory_store.add_message("assistant", response_text, session_id=self.current_session_id)
-                self._record_interaction(
+                self._persist_turn(
                     user_input, response_text, "tool_execution", agent_result=agent_result
                 )
-                self._schedule_profile_extraction(user_input, response_text)
                 self.last_response = response_text
                 return response_text
 
@@ -418,13 +503,9 @@ class ConversationManager:
             for seg in segments:
                 on_segment(seg)
 
-        self.history.append({"role": "user", "content": user_input})
-        self.history.append({"role": "assistant", "content": response_text})
-        self.memory_store.add_message("user", user_input, session_id=self.current_session_id)
-        self.memory_store.add_message("assistant", response_text, session_id=self.current_session_id)
-        self._record_interaction(user_input, response_text, "conversation")
-        self._schedule_profile_extraction(user_input, response_text)
-        self._schedule_reflection(user_input, response_text, on_reflection=on_reflection)
+        self._persist_turn(
+            user_input, response_text, "conversation", on_reflection=on_reflection
+        )
         self.last_response = response_text
         return response_text
 
@@ -468,13 +549,12 @@ class ConversationManager:
         )
         response_text = clean_response or raw_response
 
-        self.history.append({"role": "user", "content": user_input})
-        self.history.append({"role": "assistant", "content": response_text})
-        self.memory_store.add_message("user", user_input, session_id=self.current_session_id)
-        self.memory_store.add_message("assistant", response_text, session_id=self.current_session_id)
-
-        self._record_interaction(user_input, response_text, "conversation")
-        self._schedule_reflection(user_input, response_text, on_reflection=on_reflection)
+        self._persist_turn(
+            user_input,
+            response_text,
+            "conversation",
+            on_reflection=on_reflection,
+        )
 
         return response_text
 
@@ -518,23 +598,39 @@ class ConversationManager:
         return f"User Location: {loc_str}" if loc_str else ""
 
     def _get_memories_block(self, user_input: str, min_score: float = 0.22) -> str:
+        blocks = []
         if hasattr(self.memory_store, "retrieve_relevant_memories"):
             try:
-                return self.memory_store.retrieve_relevant_memories(
+                mem = self.memory_store.retrieve_relevant_memories(
                     user_input,
                     session_id=self.current_session_id,
                     limit=5,
                     min_score=min_score,
                 )
+                if mem:
+                    blocks.append(mem)
             except TypeError:
-                return self.memory_store.retrieve_relevant_memories(
+                mem = self.memory_store.retrieve_relevant_memories(
                     user_input,
                     session_id=self.current_session_id,
                     limit=5,
                 )
+                if mem:
+                    blocks.append(mem)
             except Exception:
-                return ""
-        return ""
+                pass
+
+        try:
+            hits = self.knowledge_retriever.search(user_input, scope="all", top_k=4, min_score=0.14)
+            if hits:
+                blocks.append(
+                    "Relevant Local Knowledge Excerpts:\n"
+                    + self.knowledge_retriever.format_hits(hits)
+                )
+        except Exception:
+            pass
+
+        return "\n\n".join(blocks)
 
     def _build_deep_messages(
         self,
@@ -573,6 +669,18 @@ class ConversationManager:
         else:
             profile_summary = self.memory_store.get_profile_summary()
 
+        ws_instructions = self._get_workspace_instructions()
+        if ws_instructions:
+            profile_summary = (profile_summary + "\n\n" + ws_instructions).strip()
+
+        if not self.incognito and self.current_session_id and len(self.history) > 12:
+            sess_summary = self.memory_store.get_session_summary(self.current_session_id)
+            if sess_summary:
+                memories_block = (
+                    f"Earlier Conversation Summary:\n{sess_summary}"
+                    + (f"\n\n{memories_block}" if memories_block else "")
+                )
+
         return self.deep_layer.build_messages(
             core_identity=core_identity,
             behavioral_directives=directives,
@@ -602,6 +710,18 @@ class ConversationManager:
             )
         else:
             profile_summary = self.memory_store.get_profile_summary()
+
+        ws_instructions = self._get_workspace_instructions()
+        if ws_instructions:
+            profile_summary = (profile_summary + "\n\n" + ws_instructions).strip()
+
+        if not self.incognito and self.current_session_id and len(self.history) > 12:
+            sess_summary = self.memory_store.get_session_summary(self.current_session_id)
+            if sess_summary:
+                memories_block = (
+                    f"Earlier Conversation Summary:\n{sess_summary}"
+                    + (f"\n\n{memories_block}" if memories_block else "")
+                )
         return (
             f"{core_identity}\n\n"
             f"{directives}\n"

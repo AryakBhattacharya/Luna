@@ -1,5 +1,7 @@
+import difflib
 import fnmatch
 import os
+import re
 import shutil
 import subprocess
 
@@ -66,19 +68,168 @@ class WorkspaceTools:
     """Scoped file/folder operations and timeout-bounded shell execution."""
 
     @staticmethod
-    def file_read(path: str, max_chars: int = 8000) -> str:
+    def file_read(
+        path: str,
+        max_chars: int = 8000,
+        start_line: int = None,
+        end_line: int = None,
+    ) -> str:
         target = resolve_scoped_path(path)
         if not os.path.exists(target):
             return f"File not found: {target}"
         if os.path.isdir(target):
             return f"'{target}' is a directory. Use file_list instead."
         limit = max(200, min(int(max_chars or 8000), 32000))
+
+        if start_line is not None or end_line is not None:
+            s_idx = max(1, int(start_line or 1))
+            with open(target, "r", encoding="utf-8", errors="replace") as f:
+                lines = f.readlines()
+            total_lines = len(lines)
+            e_idx = min(total_lines, int(end_line or (s_idx + 199)))
+            if e_idx < s_idx:
+                return f"Invalid line range: start_line={s_idx} > end_line={e_idx}."
+            selected = [
+                f"{idx}: {lines[idx - 1].rstrip()}"
+                for idx in range(s_idx, e_idx + 1)
+                if idx - 1 < total_lines
+            ]
+            body = "\n".join(selected)
+            if len(body) > limit:
+                body = body[:limit] + "\n...[truncated]"
+            return f"Contents of {target} (lines {s_idx}-{e_idx} of {total_lines}):\n{body}"
+
         with open(target, "r", encoding="utf-8", errors="replace") as f:
             content = f.read(limit + 1)
         truncated = len(content) > limit
         content = content[:limit]
         suffix = "\n...[truncated]" if truncated else ""
         return f"Contents of {target}:\n{content}{suffix}"
+
+    @staticmethod
+    def file_edit(
+        path: str,
+        target: str,
+        replacement: str,
+        replace_all: bool = False,
+    ) -> str:
+        resolved = resolve_scoped_path(path)
+        if not os.path.exists(resolved):
+            return f"File not found: {resolved}"
+        if os.path.isdir(resolved):
+            return f"'{resolved}' is a directory."
+        if not target:
+            return "file_edit requires a non-empty 'target' string."
+
+        with open(resolved, "r", encoding="utf-8", errors="replace") as f:
+            original = f.read()
+
+        count = original.count(target)
+        if count == 0:
+            return f"Target text not found in {resolved}. Read the file first to verify exact whitespace."
+        if count > 1 and not replace_all:
+            return (
+                f"Target text matched {count} times in {resolved}. "
+                "Provide more surrounding context or set replace_all=true."
+            )
+
+        updated = (
+            original.replace(target, replacement)
+            if replace_all
+            else original.replace(target, replacement, 1)
+        )
+        with open(resolved, "w", encoding="utf-8") as f:
+            f.write(updated)
+
+        diff_lines = list(
+            difflib.unified_diff(
+                original.splitlines(),
+                updated.splitlines(),
+                fromfile=os.path.basename(resolved),
+                tofile=os.path.basename(resolved),
+                lineterm="",
+                n=2,
+            )
+        )
+        diff_preview = "\n".join(diff_lines[:40])
+        replaced_n = count if replace_all else 1
+        return f"Edited {resolved} ({replaced_n} replacement(s)):\n{diff_preview}"
+
+    @staticmethod
+    def grep_search(
+        pattern: str,
+        directory: str = ".",
+        file_pattern: str = "*",
+        max_results: int = 40,
+        case_sensitive: bool = False,
+    ) -> str:
+        if not (pattern or "").strip():
+            return "No search pattern provided."
+        root = resolve_scoped_path(directory)
+        if not os.path.exists(root):
+            return f"Directory not found: {root}"
+        if not os.path.isdir(root):
+            return f"'{root}' is not a directory."
+
+        cap = max(1, min(int(max_results or 40), 100))
+        pat_glob = (file_pattern or "*").strip() or "*"
+
+        # Fast path: ripgrep if available
+        rg_exe = shutil.which("rg")
+        if rg_exe:
+            cmd = [rg_exe, "-n", "--no-heading", "--max-count", "10", "-g", pat_glob]
+            if not case_sensitive:
+                cmd.append("-i")
+            cmd.extend([pattern, root])
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
+                lines = [ln for ln in (proc.stdout or "").splitlines() if ln.strip()]
+                if proc.returncode in (0, 1):
+                    if not lines:
+                        return f"No matches for '{pattern}' in {root}."
+                    shown = lines[:cap]
+                    suffix = f"\n... (capped at {cap} matches)" if len(lines) > cap else ""
+                    return f"Matches for '{pattern}' in {root}:\n" + "\n".join(shown) + suffix
+            except Exception:
+                pass
+
+        flags = 0 if case_sensitive else re.IGNORECASE
+        try:
+            rx = re.compile(pattern, flags)
+        except re.error:
+            rx = re.compile(re.escape(pattern), flags)
+
+        skip_dirs = {".git", "venv", ".venv", "__pycache__", "node_modules", "build", "dist"}
+        matches = []
+        for cur_root, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if d not in skip_dirs and not d.startswith(".")]
+            for fname in sorted(files):
+                if not fnmatch.fnmatch(fname.lower(), pat_glob.lower()):
+                    continue
+                fpath = os.path.join(cur_root, fname)
+                try:
+                    if os.path.getsize(fpath) > 2 * 1024 * 1024:
+                        continue
+                    with open(fpath, "r", encoding="utf-8", errors="replace") as f:
+                        first_chunk = f.read(512)
+                        if "\x00" in first_chunk:
+                            continue
+                        f.seek(0)
+                        for lineno, line in enumerate(f, start=1):
+                            if rx.search(line):
+                                rel = os.path.relpath(fpath, root)
+                                matches.append(f"{rel}:{lineno}: {line.rstrip()[:200]}")
+                                if len(matches) >= cap:
+                                    return (
+                                        f"Matches for '{pattern}' in {root} (capped at {cap}):\n"
+                                        + "\n".join(matches)
+                                    )
+                except Exception:
+                    continue
+
+        if not matches:
+            return f"No matches for '{pattern}' in {root}."
+        return f"Matches for '{pattern}' in {root}:\n" + "\n".join(matches)
 
     @staticmethod
     def file_write(path: str, content: str, append: bool = False) -> str:

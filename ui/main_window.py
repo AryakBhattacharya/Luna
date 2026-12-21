@@ -3,10 +3,10 @@ from PyQt6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QPlainTextEdit, QPushButton,
     QLabel, QHBoxLayout, QScrollArea, QSystemTrayIcon, QMenu,
     QFileDialog, QFrame, QMessageBox, QTreeWidget, QTreeWidgetItem,
-    QStackedWidget, QInputDialog, QSizePolicy, QButtonGroup
+    QStackedWidget, QInputDialog, QSizePolicy, QButtonGroup, QLineEdit
 )
 from PyQt6.QtCore import QTimer, pyqtSignal, Qt, QSize, QSettings
-from PyQt6.QtGui import QAction, QKeySequence, QShortcut
+from PyQt6.QtGui import QAction, QKeySequence, QPixmap, QShortcut
 
 from engine.tools.timer_tool import TimerTool
 from services.media_controller import IntentResult, MediaController, classify_media_intent
@@ -47,19 +47,38 @@ class ResponsiveStack(QStackedWidget):
 
 
 class ChatInputEdit(QPlainTextEdit):
-    """Multi-line chat composer input: Enter sends, Shift+Enter inserts a newline."""
+    """Multi-line chat composer input: Enter sends, Shift+Enter inserts a newline, supports file drop."""
 
     returnPressed = pyqtSignal()
+    file_dropped = pyqtSignal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("chatInput")
         self.setPlaceholderText("Message Luna... (Shift+Enter for new line, Alt+Space to toggle)")
+        self.setAcceptDrops(True)
         self.setMinimumHeight(34)
         self.setMaximumHeight(120)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.textChanged.connect(self._adjust_height)
         self._adjust_height()
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            for url in event.mimeData().urls():
+                if url.isLocalFile():
+                    event.acceptProposedAction()
+                    return
+        super().dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        if event.mimeData().hasUrls():
+            for url in event.mimeData().urls():
+                if url.isLocalFile():
+                    self.file_dropped.emit(url.toLocalFile())
+                    event.acceptProposedAction()
+                    return
+        super().dropEvent(event)
 
     def _adjust_height(self):
         doc_height = self.document().size().height()
@@ -130,6 +149,13 @@ class MainWindow(QWidget):
         self.setWindowIcon(create_luna_icon(64))
         self.setMinimumSize(360, 420)
         self._settings_store = QSettings("Luna", "LunaDesktop")
+        self._resize_save_timer = QTimer(self)
+        self._resize_save_timer.setSingleShot(True)
+        self._resize_save_timer.timeout.connect(self._flush_window_size)
+
+        self._responsive_timer = QTimer(self)
+        self._responsive_timer.setSingleShot(True)
+        self._responsive_timer.timeout.connect(self._apply_responsive_layout)
 
         root_layout = QHBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
@@ -203,6 +229,12 @@ class MainWindow(QWidget):
         self.remove_project_btn.clicked.connect(self.unlink_selected_project)
         proj_hdr.addWidget(self.remove_project_btn)
         ps_l.addLayout(proj_hdr)
+
+        self.sidebar_search_input = QLineEdit()
+        self.sidebar_search_input.setPlaceholderText("Search conversations...")
+        self.sidebar_search_input.setClearButtonEnabled(True)
+        self.sidebar_search_input.textChanged.connect(lambda _: self.refresh_history_sidebar())
+        ps_l.addWidget(self.sidebar_search_input)
 
         self.project_tree = QTreeWidget()
         self.project_tree.setObjectName("projectTree")
@@ -346,6 +378,12 @@ class MainWindow(QWidget):
         self.reminder_worker.reminder_signal.connect(self._on_proactive_reminder)
         self.reminder_worker.start()
 
+        from services.scheduler_service import SchedulerService
+        self._scheduler_service = SchedulerService(self.controller.manager.memory_store)
+        self._scheduler_timer = QTimer(self)
+        self._scheduler_timer.timeout.connect(self._on_scheduler_tick)
+        self._scheduler_timer.start(30_000)
+
         self._companion_timer = QTimer(self)
         self._companion_timer.timeout.connect(self._check_companion_proactivity)
         self._companion_timer.start(60_000)
@@ -396,6 +434,13 @@ class MainWindow(QWidget):
         self.new_chat_top_btn.setObjectName("secondaryBtn")
         self.new_chat_top_btn.clicked.connect(self.start_new_chat)
         chat_top.addWidget(self.new_chat_top_btn)
+
+        self.incognito_btn = QPushButton("🕶 Temporary")
+        self.incognito_btn.setObjectName("pillTabBtn")
+        self.incognito_btn.setCheckable(True)
+        self.incognito_btn.setToolTip("Temporary Chat: conversations are not saved to memory or history")
+        self.incognito_btn.toggled.connect(self._toggle_incognito_mode)
+        chat_top.addWidget(self.incognito_btn)
         chat_top.addStretch()
         chat_regular_layout.addLayout(chat_top)
 
@@ -446,13 +491,44 @@ class MainWindow(QWidget):
         self.project_pill_btn.clicked.connect(self._show_project_menu)
         pill_row.addWidget(self.project_pill_btn)
 
+        self.attach_preview = QFrame()
+        self.attach_preview.setStyleSheet(
+            "QFrame { background-color: #171B2B; border: 1px solid #30344A; border-radius: 8px; }"
+        )
+        ap_l = QHBoxLayout(self.attach_preview)
+        ap_l.setContentsMargins(6, 4, 6, 4)
+        ap_l.setSpacing(8)
+
+        self.attach_thumb = QLabel()
+        self.attach_thumb.setFixedSize(36, 36)
+        self.attach_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.attach_thumb.setStyleSheet(
+            "background-color: #20253A; color: #C4B5FD; border: none; border-radius: 6px; "
+            "font-size: 7.5pt; font-weight: 700;"
+        )
+        ap_l.addWidget(self.attach_thumb)
+
         self.attach_label = QLabel("")
-        self.attach_label.setStyleSheet("color: #C4B5FD; font-size: 8.5pt; padding-left: 6px;")
-        pill_row.addWidget(self.attach_label)
+        self.attach_label.setStyleSheet("color: #E2E0F5; font-size: 8.5pt; border: none; background: transparent;")
+        ap_l.addWidget(self.attach_label)
+
+        self.attach_clear_btn = QPushButton("✕")
+        self.attach_clear_btn.setFixedSize(20, 20)
+        self.attach_clear_btn.setToolTip("Remove attachment")
+        self.attach_clear_btn.setStyleSheet(
+            "QPushButton { background: transparent; color: #A6A8BC; border: none; font-size: 9pt; border-radius: 4px; }"
+            "QPushButton:hover { background: #252A3F; color: #F4F3FA; }"
+        )
+        self.attach_clear_btn.clicked.connect(self._clear_attachment)
+        ap_l.addWidget(self.attach_clear_btn)
+
+        self.attach_preview.hide()
+        pill_row.addWidget(self.attach_preview)
         pill_row.addStretch()
         comp_layout.addLayout(pill_row)
 
         self.input = ChatInputEdit()
+        self.input.file_dropped.connect(self._attach_file_path)
         comp_layout.addWidget(self.input)
 
         toolbar = QHBoxLayout()
@@ -551,7 +627,7 @@ class MainWindow(QWidget):
         self.main_stack.addWidget(self.agents_ws)
 
         # 3: Workflows
-        self.workflows_ws = WorkflowsWorkspace(self)
+        self.workflows_ws = WorkflowsWorkspace(self.controller.manager.memory_store, self)
         self.workflows_ws.run_workflow_requested.connect(
             lambda name, steps: self._run_prompt_in_runs(name, f"Execute workflow '{name}' with steps: {steps}")
         )
@@ -563,9 +639,7 @@ class MainWindow(QWidget):
 
         # 5: Research
         self.research_ws = ResearchWorkspace(self)
-        self.research_ws.research_submitted.connect(
-            lambda q, mode: self._send_from_home(f"[{mode}] Research the following with clear sources and structure:\n{q}")
-        )
+        self.research_ws.research_submitted.connect(self._start_deep_research)
         self.main_stack.addWidget(self.research_ws)
 
         # 6: Tools (embeds MediaDownloaderTab, ImageGenTab, VideoGenTab)
@@ -608,6 +682,8 @@ class MainWindow(QWidget):
         btn, _, label = self._nav_buttons[key]
         btn.setChecked(True)
         self.breadcrumb_lbl.setText(label)
+        if key == "chat":
+            self._update_chat_breadcrumb()
         self._settings_store.setValue("last_workspace", key)
         if hasattr(self, "voice_stage_ws"):
             self.voice_stage_ws.set_stage_active(
@@ -632,8 +708,17 @@ class MainWindow(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        w = event.size().width()
-        # Responsive sidebar collapse at narrow widths
+        # Debounce responsive collapse & QSettings registry writes so drag-resizing stays smooth
+        self._responsive_timer.start(40)
+        if not self.isMaximized():
+            self._resize_save_timer.start(350)
+
+    def _flush_window_size(self):
+        if not self.isMaximized():
+            self._settings_store.setValue("window_size", self.size())
+
+    def _apply_responsive_layout(self):
+        w = self.width()
         should_compact = w < 720
         if should_compact != self._sidebar_compact:
             self._sidebar_compact = should_compact
@@ -656,9 +741,9 @@ class MainWindow(QWidget):
         if w < 640 and self.right_inspector.isVisible():
             self.right_inspector.setVisible(False)
             self.inspector_btn.setChecked(False)
-
-        if not self.isMaximized():
-            self._settings_store.setValue("window_size", event.size())
+        if hasattr(self, "chat_container"):
+            self.chat_container.updateGeometry()
+            self.chat_container.adjustSize()
 
     def _restore_window_state(self):
         saved_size = self._settings_store.value("window_size")
@@ -883,6 +968,13 @@ class MainWindow(QWidget):
     def refresh_history_sidebar(self):
         self.project_tree.clear()
         sessions = self.controller.list_sessions()
+        search_q = (
+            self.sidebar_search_input.text().strip().lower()
+            if hasattr(self, "sidebar_search_input")
+            else ""
+        )
+        if search_q:
+            sessions = [s for s in sessions if search_q in (s.get("title") or "").lower()]
         linked_dirs = self.controller.manager.memory_store.get_linked_directories()
         active_ws = self.controller.manager.active_workspace
         cur_sid = self.controller.manager.current_session_id
@@ -983,6 +1075,12 @@ class MainWindow(QWidget):
             prefix = "✓ " if cur_ws == entry_norm else "   "
             act = move_menu.addAction(f"{prefix}📁 {entry['label']}")
             act.triggered.connect(lambda _, p=entry["path"]: self._move_session_to_project(sid, p))
+
+        menu.addSeparator()
+        exp_md = menu.addAction("Export as Markdown...")
+        exp_md.triggered.connect(lambda: self._export_session(sid, session.get("title", "chat"), "md"))
+        exp_json = menu.addAction("Export as JSON...")
+        exp_json.triggered.connect(lambda: self._export_session(sid, session.get("title", "chat"), "json"))
 
         menu.addSeparator()
         del_act = menu.addAction("Delete Conversation")
@@ -1189,6 +1287,7 @@ class MainWindow(QWidget):
                 vals["voice_choice"],
                 vals["device"],
                 vals["conversation_model"],
+                stt_language=vals.get("stt_language"),
             )
             if hasattr(self, "voice_stage_ws"):
                 self.voice_stage_ws.set_voice_profile_name(
@@ -1205,6 +1304,55 @@ class MainWindow(QWidget):
     def _on_timer_finished(self, msg: str):
         self.add_message(msg, False)
         self.tray.showMessage("Luna Timer", msg, QSystemTrayIcon.MessageIcon.Information, 4000)
+
+    def _start_deep_research(self, query: str, mode: str):
+        from ui.worker import ResearchWorker
+
+        self.navigate_to("runs")
+        self.runs_ws.start_run(f"Research ({mode}): {query[:50]}")
+        self._research_worker = ResearchWorker(
+            self.controller.manager.llm,
+            self.controller.manager.memory_store,
+            query,
+            mode,
+        )
+        self._research_worker.step_updated.connect(self.runs_ws.append_log)
+        self._research_worker.finished.connect(self._on_research_finished)
+        self._research_worker.start()
+
+    def _on_research_finished(self, report):
+        md = getattr(report, "markdown", "") or ""
+        self.runs_ws.finish_run(md, success=bool(md and not md.startswith("Research failed:")))
+        self.navigate_to("chat")
+        self.add_message(f"[{report.mode}] {report.query}", True)
+        self.add_message(md, False)
+        if not self.controller.manager.incognito and self.controller.manager.current_session_id:
+            self.controller.manager.memory_store.add_message(
+                "user", f"[{report.mode}] {report.query}", session_id=self.controller.manager.current_session_id
+            )
+            self.controller.manager.memory_store.add_message(
+                "assistant", md, session_id=self.controller.manager.current_session_id
+            )
+
+    def _on_scheduler_tick(self):
+        try:
+            due = self._scheduler_service.tick()
+        except Exception:
+            return
+        for rem in due.get("due_reminders", []):
+            text = rem.get("message", "Reminder")
+            if hasattr(self, "tray") and self.tray.isVisible():
+                self.tray.showMessage("Luna Reminder", text, QSystemTrayIcon.MessageIcon.Information, 6000)
+            self.add_message(f"⏰ **Reminder:** {text}", False)
+        for wf in due.get("due_workflows", []):
+            if not self._is_processing:
+                self.controller.manager.memory_store.record_workflow_run(
+                    wf["id"], wf["name"], status="scheduled"
+                )
+                self._run_prompt_in_runs(
+                    wf["name"],
+                    f"Execute scheduled workflow '{wf['name']}' with steps: {wf['steps']}",
+                )
 
     def _on_proactive_reminder(self, msg: str):
         self.add_message(msg, False)
@@ -1264,19 +1412,94 @@ class MainWindow(QWidget):
             self.typing_bubble.deleteLater()
             self.typing_bubble = None
 
+    def _update_chat_breadcrumb(self):
+        if self._page_keys[self.main_stack.currentIndex()] != "chat":
+            return
+        if self.controller.manager.incognito:
+            self.breadcrumb_lbl.setText("Temporary Chat")
+            return
+        sid = self.controller.manager.current_session_id
+        title = "Chat"
+        if sid:
+            for s in self.controller.list_sessions():
+                if s.get("id") == sid and s.get("title") and s.get("title") != "New Chat":
+                    t = s["title"].strip()
+                    title = (t[:46] + "...") if len(t) > 48 else t
+                    break
+        self.breadcrumb_lbl.setText(title)
+
+    def _toggle_incognito_mode(self, checked: bool):
+        self.controller.manager.set_incognito(checked)
+        self.start_new_chat()
+        if checked:
+            self.welcome_sub.setText("Temporary Chat active — messages won't be saved to history or memory.")
+        else:
+            self.welcome_sub.setText("Link a project folder or ask Luna to run a task.")
+
+    def _export_session(self, sid: str, title: str, fmt: str):
+        safe = "".join(c if c.isalnum() or c in ("-", "_", " ") else "_" for c in (title or "chat")).strip() or "chat"
+        ext = "json" if fmt == "json" else "md"
+        out_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Conversation",
+            f"{safe}.{ext}",
+            f"{ext.upper()} Files (*.{ext});;All Files (*.*)",
+        )
+        if not out_path:
+            return
+        content = self.controller.manager.memory_store.export_session(sid, fmt=fmt)
+        with open(out_path, "w", encoding="utf-8") as f:
+            f.write(content)
+
+    def _attach_file_path(self, path: str):
+        if path and os.path.exists(path):
+            self._attached_file = path
+            name = os.path.basename(path)
+            ext = os.path.splitext(path)[1].lower()
+            size_kb = max(1, os.path.getsize(path) // 1024)
+            is_img = ext in {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+            if is_img:
+                pm = QPixmap(path)
+                if not pm.isNull():
+                    self.attach_thumb.setPixmap(
+                        pm.scaled(
+                            36,
+                            36,
+                            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                            Qt.TransformationMode.SmoothTransformation,
+                        )
+                    )
+                    self.attach_thumb.setText("")
+                else:
+                    self.attach_thumb.setPixmap(QPixmap())
+                    self.attach_thumb.setText("IMG")
+            else:
+                self.attach_thumb.setPixmap(QPixmap())
+                self.attach_thumb.setText((ext.lstrip(".") or "FILE").upper()[:4])
+
+            self.attach_label.setText(f"{name} · {size_kb} KB")
+            self.attach_preview.show()
+            self.home_ws.attach_chip.setText(f"Attached: {name}")
+            self.inspector_attach_lbl.setText(f"Attachment: {name}")
+
+    def _clear_attachment(self):
+        self._attached_file = None
+        self.attach_thumb.setPixmap(QPixmap())
+        self.attach_thumb.setText("")
+        self.attach_label.setText("")
+        self.attach_preview.hide()
+        self.home_ws.attach_chip.setText("")
+        self.inspector_attach_lbl.setText("Attachments: None")
+
     def attach_file(self):
         path, _ = QFileDialog.getOpenFileName(
             self,
             "Attach File for Luna",
             self.controller.manager.active_workspace or "",
-            "All Supported (*.*);;Documents (*.txt *.md *.pdf *.csv *.json);;Images (*.png *.jpg *.jpeg *.webp);;Code (*.py *.js *.ts *.html)",
+            "All Supported (*.*);;Documents (*.txt *.md *.pdf *.docx *.xlsx *.pptx *.csv *.json);;Images (*.png *.jpg *.jpeg *.webp);;Code (*.py *.js *.ts *.html)",
         )
         if path:
-            self._attached_file = path
-            name = os.path.basename(path)
-            self.attach_label.setText(f"Attached: {name}")
-            self.home_ws.attach_chip.setText(f"Attached: {name}")
-            self.inspector_attach_lbl.setText(f"Attachment: {name}")
+            self._attach_file_path(path)
 
     # ------------------------
     # TEXT INPUT & STOP (THREADING)
@@ -1352,33 +1575,41 @@ class MainWindow(QWidget):
         if not text and not attachment:
             return
 
-        display_text = text if text else f"[Attached: {os.path.basename(attachment)}]"
-        if text and attachment:
-            display_text = f"{text}\n[Attached: {os.path.basename(attachment)}]"
+        display_text = text if text else f"Attached: {os.path.basename(attachment)}"
 
-        self.add_message(display_text, True)
+        self.add_message(display_text, True, attachment_path=attachment)
         self.input.clear()
-        self._attached_file = None
-        self.attach_label.setText("")
-        self.home_ws.attach_chip.setText("")
-        self.inspector_attach_lbl.setText("Attachments: None")
+        self._clear_attachment()
 
-        if text and attachment is None:
+        is_img_attach = bool(
+            attachment
+            and os.path.splitext(attachment)[1].lower() in {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+        )
+
+        if text and (attachment is None or is_img_attach):
+            refs = (
+                [{"path": attachment, "role": "style_subject", "label": os.path.basename(attachment)}]
+                if is_img_attach
+                else None
+            )
             if self._chat_mode in ("image", "video"):
                 forced_intent = "image_gen" if self._chat_mode == "image" else "video_gen"
                 self._start_conversational_media_job(
-                    IntentResult(intent=forced_intent, prompt=text)
+                    IntentResult(intent=forced_intent, prompt=text, references=refs)
                 )
                 return
             intent_res = classify_media_intent(
                 text,
                 active_project_id=self._active_media_project_id,
                 last_image_path=self._last_generated_image_path,
+                has_image_attachment=is_img_attach,
             )
             if intent_res.intent == "clarify":
                 self.add_message(intent_res.clarification, False)
                 return
             if intent_res.intent in ("image_gen", "image_edit", "video_gen", "video_refine"):
+                if refs and not intent_res.references:
+                    intent_res.references = refs
                 self._start_conversational_media_job(intent_res)
                 return
 
@@ -1662,6 +1893,7 @@ class MainWindow(QWidget):
             self.runs_ws.finish_run(str(response), success=True)
 
         self.refresh_history_sidebar()
+        self._update_chat_breadcrumb()
         self._set_status("Idle")
 
     def typewriter_effect(self, text):
@@ -1686,9 +1918,9 @@ class MainWindow(QWidget):
         else:
             self.timer.stop()
 
-    def add_message(self, text, is_user):
+    def add_message(self, text, is_user, attachment_path: str | None = None):
         self.center_stack.setCurrentIndex(1)
-        bubble = ChatBubble(text, is_user)
+        bubble = ChatBubble(text, is_user, attachment_path=attachment_path)
         self.chat_layout.insertWidget(self.chat_layout.count() - 1, bubble)
         self.chat_container.adjustSize()
         QTimer.singleShot(10, self.scroll_to_bottom)

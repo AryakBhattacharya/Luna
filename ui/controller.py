@@ -31,7 +31,13 @@ class UIController:
         with self._voice_lock:
             if self._stt is None:
                 from audio.stt import SpeechToText
-                self._stt = SpeechToText()
+                lang = "en"
+                try:
+                    from PyQt6.QtCore import QSettings
+                    lang = QSettings("Luna", "VoiceSettings").value("stt_language", "en", type=str) or "en"
+                except Exception:
+                    pass
+                self._stt = SpeechToText(language=lang)
             if self._tts is None:
                 from audio.tts import TextToSpeech
                 self._tts = TextToSpeech()
@@ -81,8 +87,10 @@ class UIController:
         device = self._stt.device if self._stt is not None else None
         return voice, device, use_cloning, voice_sample
 
-    def apply_settings(self, voice_choice: str, device, conversation_model: str):
+    def apply_settings(self, voice_choice: str, device, conversation_model: str, stt_language: str = None):
         self._ensure_voice()
+        if stt_language is not None and hasattr(self._stt, "set_language"):
+            self._stt.set_language(stt_language)
         if voice_choice and voice_choice.startswith("profile:"):
             pid = voice_choice.split("profile:", 1)[1]
             self._tts.set_active_profile(pid)
@@ -116,25 +124,19 @@ class UIController:
             return None, self.manager.llm.analyze_image(attachment_path, prompt)
 
         content = ""
-        if ext == ".pdf":
-            try:
-                from pypdf import PdfReader
-                reader = PdfReader(attachment_path)
-                content = "\n".join((p.extract_text() or "") for p in reader.pages[:10])
-            except Exception:
-                content = ""
-        else:
-            try:
-                with open(attachment_path, "r", encoding="utf-8", errors="ignore") as f:
-                    content = f.read(8000)
-            except Exception:
-                content = ""
+        try:
+            from services.document_parser import parse_document
+
+            parsed = parse_document(attachment_path, max_chars=24000)
+            content = parsed.full_text
+        except Exception:
+            content = ""
 
         name = os.path.basename(attachment_path)
         if content.strip():
             enriched = (
                 f"[Attached file: {name} | path: {attachment_path}]\n"
-                f"{content[:8000]}\n\n"
+                f"{content[:16000]}\n\n"
                 f"User request: {text or 'Summarize this file.'}"
             )
         else:
