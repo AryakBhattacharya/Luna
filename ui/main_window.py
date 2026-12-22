@@ -132,6 +132,8 @@ class MainWindow(QWidget):
         self.media_controller.job_store.recover_interrupted_jobs()
         self._active_media_project_id = ""
         self._last_generated_image_path = ""
+        self._last_image_style = ""
+        self._last_image_instruction = ""
         self._chat_mode = "chat"
         self._thinking_enabled = False
         self._media_workers: dict[str, MediaJobWorker] = {}
@@ -1127,11 +1129,42 @@ class MainWindow(QWidget):
             self.home_ws.model_btn.setText(lbl)
             self._clear_chat_bubbles()
             self._media_cards.clear()
-            for msg in msgs:
-                self.add_message(msg["content"], msg["role"] == "user")
             session_jobs = list(reversed(self.media_controller.job_store.list_jobs(limit=50, session_id=sid)))
-            for job in session_jobs:
-                self._insert_media_card(job)
+
+            def _to_epoch(ts_str: str) -> float:
+                if not ts_str:
+                    return 0.0
+                try:
+                    from datetime import datetime
+                    s = ts_str.strip()
+                    if s.endswith("Z"):
+                        s = s[:-1] + "+00:00"
+                    return datetime.fromisoformat(s).timestamp()
+                except Exception:
+                    return 0.0
+
+            timeline = []
+            last_msg_ts = 0.0
+            for idx, msg in enumerate(msgs):
+                ts = _to_epoch(msg.get("created_at", ""))
+                if ts <= 0.0:
+                    ts = last_msg_ts + 0.001
+                last_msg_ts = ts
+                timeline.append((ts, 0, idx, "msg", msg))
+            for idx, job in enumerate(session_jobs):
+                jts = _to_epoch(getattr(job, "created_at", ""))
+                if jts <= 0.0:
+                    jts = last_msg_ts + 0.001
+                # Place job card right after its corresponding assistant ack message
+                timeline.append((jts + 0.5, 1, idx, "job", job))
+            timeline.sort(key=lambda x: (x[0], x[1], x[2]))
+
+            for _ts, _kind_ord, _idx, kind_item, payload in timeline:
+                if kind_item == "msg":
+                    self.add_message(payload["content"], payload["role"] == "user")
+                else:
+                    self._insert_media_card(payload)
+
             self.center_stack.setCurrentIndex(1 if (msgs or session_jobs) else 0)
             self.refresh_history_sidebar()
             self._set_status("Idle")
@@ -1603,6 +1636,8 @@ class MainWindow(QWidget):
                 active_project_id=self._active_media_project_id,
                 last_image_path=self._last_generated_image_path,
                 has_image_attachment=is_img_attach,
+                last_image_style=self._last_image_style,
+                last_image_instruction=self._last_image_instruction,
             )
             if intent_res.intent == "clarify":
                 self.add_message(intent_res.clarification, False)
@@ -1980,6 +2015,9 @@ class MainWindow(QWidget):
         self.tools_ws.open_tool(tool_key)
 
     def _start_conversational_media_job(self, intent_res):
+        if intent_res.intent in ("image_gen", "image_edit"):
+            self._last_image_style = intent_res.style_preset or self._last_image_style
+            self._last_image_instruction = intent_res.prompt or self._last_image_instruction
         sid = self.controller.manager.current_session_id or ""
         if sid:
             self.controller.manager.memory_store.add_message("user", intent_res.prompt, session_id=sid)
@@ -2008,11 +2046,19 @@ class MainWindow(QWidget):
         card.cancel_requested.connect(self._cancel_media_job)
         card.retry_requested.connect(self._retry_media_job)
         card.regenerate_requested.connect(self._regenerate_media_job)
+        card.edit_requested.connect(self._on_edit_media_image)
         card.view_project_requested.connect(self._open_project_in_studio)
         self._media_cards[job.job_id] = card
         self.chat_layout.insertWidget(self.chat_layout.count() - 1, card)
         self.chat_container.adjustSize()
         QTimer.singleShot(10, self.scroll_to_bottom)
+
+    def _on_edit_media_image(self, _job_id: str, media_path: str):
+        if media_path and os.path.exists(media_path):
+            self.navigate_to("chat")
+            self._attach_file_path(media_path)
+            self.input.setPlaceholderText("Describe how you want to edit this image...")
+            self.input.setFocus()
 
     def _launch_media_worker(self, job_id: str):
         worker = MediaJobWorker(job_id)
@@ -2076,12 +2122,19 @@ class MainWindow(QWidget):
         old = self.media_controller.job_store.get_job(job_id)
         if not old:
             return
+        new_plan = dict(old.plan or {})
+        new_plan["seed"] = -1
+        rep = new_plan.pop("fidelity_report", None) or {}
+        req = old.user_request
+        refinement = (rep.get("recommended_prompt_refinement") or "").strip()
+        if refinement and refinement.lower() not in req.lower():
+            req = f"{req}. {refinement}"
         new_job = self.media_controller.job_store.create_job(
             job_type=old.job_type,
-            user_request=old.user_request,
+            user_request=req,
             title=old.title,
             session_id=old.session_id,
-            plan=old.plan,
+            plan=new_plan,
         )
         self._insert_media_card(new_job)
         self._launch_media_worker(new_job.job_id)

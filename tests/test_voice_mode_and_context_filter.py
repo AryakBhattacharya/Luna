@@ -289,6 +289,12 @@ class TestVoiceModeAndContextFilter(unittest.TestCase):
         self.assertNotIn("https://example.com/sydney.jpg", bubble.label.text())
         self.assertEqual(len(bubble._image_labels), 1)
 
+        # _fetch_image after C++ widget deletion does not raise RuntimeError
+        from PyQt6 import sip
+        sip.delete(bubble)
+        with patch("ui.components.chat_bubble.httpx.get", side_effect=RuntimeError("network")):
+            bubble._fetch_image(0, "https://example.com/sydney.jpg")
+
     def test_attachment_preview_and_image_to_image_generation_routing(self):
         import os
         import tempfile
@@ -303,6 +309,25 @@ class TestVoiceModeAndContextFilter(unittest.TestCase):
             has_image_attachment=True,
         )
         self.assertEqual(res.intent, "image_edit")
+
+        # Follow-up repeat cue & style-only requests with an attached image
+        rep_res = classify_media_intent(
+            "do the same for this now",
+            has_image_attachment=True,
+            last_image_style="photorealistic",
+            last_image_instruction="make this into a live action person",
+        )
+        self.assertEqual(rep_res.intent, "image_edit")
+        self.assertEqual(rep_res.style_preset, "photorealistic")
+        self.assertEqual(rep_res.prompt, "make this into a live action person")
+
+        wc_res = classify_media_intent("now in watercolor", has_image_attachment=True)
+        self.assertEqual(wc_res.intent, "image_edit")
+        self.assertEqual(wc_res.style_preset, "watercolor")
+
+        cp_res = classify_media_intent("cyberpunk style", has_image_attachment=True)
+        self.assertEqual(cp_res.intent, "image_edit")
+        self.assertEqual(cp_res.style_preset, "digital_art")
 
         with tempfile.TemporaryDirectory() as tmpdir:
             img_path = os.path.join(tmpdir, "sample.png")
@@ -354,6 +379,96 @@ class TestVoiceModeAndContextFilter(unittest.TestCase):
                     self.assertEqual(intent_arg.references[0]["path"], img_path)
                 finally:
                     win.close()
+
+    def test_chat_media_card_shimmer_completed_edit_and_run_image_job_signature(self):
+        import os
+        import tempfile
+        from PyQt6.QtGui import QImage
+        from services.media_controller import IntentResult, MediaController
+        from services.media_job_store import MediaJob, MediaJobStore
+        from ui.components.chat_media_card import ChatMediaCard
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            img_path = os.path.join(tmpdir, "out.png")
+            img = QImage(64, 64, QImage.Format.Format_RGBA8888)
+            img.fill(0xFF4ADE80)
+            self.assertTrue(img.save(img_path))
+
+            active_job = MediaJob(
+                job_id="j1",
+                job_type="image_edit",
+                user_request="make this image into a live action person",
+                title="make this image into a live action person",
+                stage="GENERATING_REFERENCE_IMAGES",
+                progress_pct=15,
+            )
+            card = ChatMediaCard(active_job)
+            self.assertFalse(card.shimmer_canvas.isHidden())
+            self.assertTrue(card.shimmer_canvas._timer.isActive())
+            self.assertFalse(card.grab().isNull())
+
+            edit_calls = []
+            card.edit_requested.connect(lambda jid, p: edit_calls.append((jid, p)))
+
+            done_job = MediaJob(
+                job_id="j1",
+                job_type="image_edit",
+                user_request="make this image into a live action person",
+                title="make this image into a live action person",
+                stage="COMPLETED",
+                progress_pct=100,
+                output_files=[img_path],
+            )
+            card.update_job(done_job)
+            self.assertTrue(card.shimmer_canvas.isHidden())
+            self.assertFalse(card.shimmer_canvas._timer.isActive())
+            self.assertFalse(card.image_container.isHidden())
+            card.edit_btn.click()
+            self.assertEqual(edit_calls, [("j1", img_path)])
+
+            # Clicking the image preview opens the image file
+            with patch.object(card, "_open_file") as mock_open:
+                from PyQt6.QtCore import Qt
+                from PyQt6.QtGui import QMouseEvent
+                from PyQt6.QtCore import QEvent, QPointF
+                ev = QMouseEvent(
+                    QEvent.Type.MouseButtonPress,
+                    QPointF(10, 10),
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                )
+                card.image_preview.mousePressEvent(ev)
+                mock_open.assert_called_once()
+
+            # Verify live-action classification -> photorealistic and VLM anime/figurine cleanup
+            from services.prompt_intelligence import classify_visual_style
+            style_id, _ = classify_visual_style("turn this image into a live action version", media_type="image")
+            self.assertEqual(style_id, "photorealistic")
+
+            store = MediaJobStore(os.path.join(tmpdir, "jobs.db"))
+            mc = MediaController(job_store=store)
+            mc.list_installed_image_models = MagicMock(return_value=[("sdxl", "test_ckpt.safetensors")])
+            job = mc.create_chat_job(
+                IntentResult(
+                    intent="image_edit",
+                    prompt="turn this image into a live action version",
+                    style_preset="photorealistic",
+                    references=[{"path": img_path, "role": "style_subject", "label": "out.png"}],
+                )
+            )
+            from types import SimpleNamespace
+            gen_res = SimpleNamespace(
+                success=True, file_path=img_path, file_paths=[img_path], seed=42, error="", duration_sec=1.2
+            )
+            with patch("services.llm_client.LLMClient.analyze_image", return_value="anime figurine of a girl with pink and green hair"), \
+                 patch("services.media_controller.generate_image", return_value=gen_res) as mock_gen, \
+                 patch("services.media_controller.validate_image_fidelity", return_value=MagicMock(to_dict=lambda: {})):
+                finished = mc.execute_job(job.job_id)
+            self.assertEqual(finished.stage, "COMPLETED", msg=finished.error)
+            self.assertEqual(finished.output_files, [img_path])
+            used_prompt = mock_gen.call_args.kwargs["prompt"].lower()
+            self.assertNotIn("figurine", used_prompt)
 
 
 if __name__ == "__main__":

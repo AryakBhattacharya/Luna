@@ -117,6 +117,8 @@ class ChatBubble(QWidget):
         self._is_user = is_user
         self._image_labels: list[QLabel] = []
         self._attachment_preview: QWidget | None = None
+        self._is_destroyed = False
+        self.destroyed.connect(lambda: setattr(self, "_is_destroyed", True))
 
         outer = QHBoxLayout(self)
         outer.setContentsMargins(8, 4, 8, 4)
@@ -274,6 +276,14 @@ class ChatBubble(QWidget):
             outer.addLayout(msg_col)
             outer.addStretch()
 
+    def _safe_emit_image(self, idx: int, data: bytes) -> None:
+        if getattr(self, "_is_destroyed", False):
+            return
+        try:
+            self._image_loaded.emit(idx, data)
+        except RuntimeError:
+            pass
+
     def _fetch_image(self, idx: int, url: str) -> None:
         try:
             if url.lower().startswith("file://"):
@@ -283,9 +293,9 @@ class ChatBubble(QWidget):
                     local_path = local_path[1:]
                 if os.path.isfile(local_path):
                     with open(local_path, "rb") as f:
-                        self._image_loaded.emit(idx, f.read())
+                        self._safe_emit_image(idx, f.read())
                     return
-                self._image_loaded.emit(idx, b"")
+                self._safe_emit_image(idx, b"")
                 return
             resp = httpx.get(
                 url,
@@ -294,14 +304,14 @@ class ChatBubble(QWidget):
                 follow_redirects=True,
             )
             if resp.status_code == 200 and resp.content:
-                self._image_loaded.emit(idx, resp.content)
+                self._safe_emit_image(idx, resp.content)
                 return
         except Exception:
             pass
-        self._image_loaded.emit(idx, b"")
+        self._safe_emit_image(idx, b"")
 
     def _on_image_loaded(self, idx: int, data: bytes) -> None:
-        if idx < 0 or idx >= len(self._image_labels):
+        if getattr(self, "_is_destroyed", False) or idx < 0 or idx >= len(self._image_labels):
             return
         lbl = self._image_labels[idx]
         if not data:

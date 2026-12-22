@@ -160,6 +160,167 @@ def build_flux_workflow(
     }
 
 
+def build_sdxl_img2img_workflow(
+    checkpoint: str,
+    image_name: str,
+    prompt: str,
+    negative_prompt: str,
+    width: int,
+    height: int,
+    steps: int,
+    cfg: float,
+    seed: int,
+    denoise: float = 0.62,
+    batch_size: int = 1,
+    sampler_name: str = "dpmpp_2m",
+    scheduler: str = "karras",
+) -> dict:
+    """SDXL image-to-image workflow that preserves the input image structure."""
+    return {
+        "4": {
+            "class_type": "CheckpointLoaderSimple",
+            "inputs": {"ckpt_name": checkpoint},
+        },
+        "10": {
+            "class_type": "LoadImage",
+            "inputs": {"image": image_name},
+        },
+        "11": {
+            "class_type": "ImageScale",
+            "inputs": {
+                "image": ["10", 0],
+                "width": width,
+                "height": height,
+                "upscale_method": "lanczos",
+                "crop": "center",
+            },
+        },
+        "12": {
+            "class_type": "VAEEncode",
+            "inputs": {"pixels": ["11", 0], "vae": ["4", 2]},
+        },
+        "6": {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"text": prompt, "clip": ["4", 1]},
+        },
+        "7": {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"text": negative_prompt, "clip": ["4", 1]},
+        },
+        "3": {
+            "class_type": "KSampler",
+            "inputs": {
+                "seed": seed,
+                "steps": steps,
+                "cfg": cfg,
+                "sampler_name": sampler_name,
+                "scheduler": scheduler,
+                "denoise": max(0.15, min(0.95, float(denoise))),
+                "model": ["4", 0],
+                "positive": ["6", 0],
+                "negative": ["7", 0],
+                "latent_image": ["12", 0],
+            },
+        },
+        "8": {
+            "class_type": "VAEDecode",
+            "inputs": {"samples": ["3", 0], "vae": ["4", 2]},
+        },
+        "9": {
+            "class_type": "SaveImage",
+            "inputs": {"filename_prefix": "luna_img", "images": ["8", 0]},
+        },
+    }
+
+
+def build_flux_kontext_workflow(
+    unet_name: str,
+    clip_l_name: str,
+    t5_name: str,
+    vae_name: str,
+    image_name: str,
+    prompt: str,
+    width: int,
+    height: int,
+    steps: int,
+    cfg: float,
+    seed: int,
+    guidance: float = 2.5,
+) -> dict:
+    """FLUX.1 Kontext native instruction-editing workflow."""
+    unet_node_type = "UnetLoaderGGUF" if unet_name.lower().endswith(".gguf") else "UNETLoader"
+    unet_inputs = {"unet_name": unet_name}
+    if unet_node_type == "UNETLoader":
+        unet_inputs["weight_dtype"] = "fp8_e4m3fn"
+
+    return {
+        "1": {"class_type": unet_node_type, "inputs": unet_inputs},
+        "2": {
+            "class_type": "DualCLIPLoader",
+            "inputs": {
+                "clip_name1": clip_l_name,
+                "clip_name2": t5_name,
+                "type": "flux",
+            },
+        },
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": vae_name}},
+        "10": {"class_type": "LoadImage", "inputs": {"image": image_name}},
+        "11": {
+            "class_type": "ImageScale",
+            "inputs": {
+                "image": ["10", 0],
+                "width": width,
+                "height": height,
+                "upscale_method": "lanczos",
+                "crop": "center",
+            },
+        },
+        "12": {
+            "class_type": "VAEEncode",
+            "inputs": {"pixels": ["11", 0], "vae": ["3", 0]},
+        },
+        "4": {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"text": prompt, "clip": ["2", 0]},
+        },
+        "13": {
+            "class_type": "ReferenceLatent",
+            "inputs": {"conditioning": ["4", 0], "latent": ["12", 0]},
+        },
+        "14": {
+            "class_type": "FluxGuidance",
+            "inputs": {"conditioning": ["13", 0], "guidance": guidance},
+        },
+        "5": {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"text": "", "clip": ["2", 0]},
+        },
+        "7": {
+            "class_type": "KSampler",
+            "inputs": {
+                "seed": seed,
+                "steps": steps,
+                "cfg": cfg,
+                "sampler_name": "euler",
+                "scheduler": "simple",
+                "denoise": 1.0,
+                "model": ["1", 0],
+                "positive": ["14", 0],
+                "negative": ["5", 0],
+                "latent_image": ["12", 0],
+            },
+        },
+        "8": {
+            "class_type": "VAEDecode",
+            "inputs": {"samples": ["7", 0], "vae": ["3", 0]},
+        },
+        "9": {
+            "class_type": "SaveImage",
+            "inputs": {"filename_prefix": "luna_kontext", "images": ["8", 0]},
+        },
+    }
+
+
 def generate_image(
     prompt: str,
     model_name: str,
@@ -173,6 +334,8 @@ def generate_image(
     batch_size: int = 1,
     sampler_name: str = "dpmpp_2m",
     scheduler: str = "karras",
+    reference_image_path: str = "",
+    denoise: float = 0.62,
     output_dir: str = "",
     unload_ollama: bool = True,
     free_comfy_after: bool = True,
@@ -207,6 +370,12 @@ def generate_image(
         return ImageGenResult(success=False, prompt=prompt, model=model_name, error=msg)
 
     try:
+        uploaded_ref = ""
+        if reference_image_path and os.path.exists(reference_image_path):
+            if on_status:
+                on_status("Uploading reference image to ComfyUI...")
+            uploaded_ref = client.upload_image(reference_image_path)
+
         if pipeline_type == "flux":
             encoders = client.list_models("text_encoders") + client.list_models("clip")
             vaes = client.list_models("vae")
@@ -220,18 +389,49 @@ def generate_image(
                     model=model_name,
                     error="FLUX requires clip_l + t5xxl in models/text_encoders and ae.safetensors in models/vae.",
                 )
-            workflow = build_flux_workflow(
-                unet_name=model_name,
-                clip_l_name=clip_l,
-                t5_name=t5,
-                vae_name=vae,
+            if uploaded_ref and "kontext" in model_name.lower():
+                workflow = build_flux_kontext_workflow(
+                    unet_name=model_name,
+                    clip_l_name=clip_l,
+                    t5_name=t5,
+                    vae_name=vae,
+                    image_name=uploaded_ref,
+                    prompt=prompt,
+                    width=width,
+                    height=height,
+                    steps=steps,
+                    cfg=1.0 if cfg > 2.5 else cfg,
+                    seed=actual_seed,
+                )
+            else:
+                workflow = build_flux_workflow(
+                    unet_name=model_name,
+                    clip_l_name=clip_l,
+                    t5_name=t5,
+                    vae_name=vae,
+                    prompt=prompt,
+                    width=width,
+                    height=height,
+                    steps=steps,
+                    cfg=1.0 if cfg > 2.5 else cfg,
+                    seed=actual_seed,
+                    batch_size=batch_size,
+                )
+        elif uploaded_ref:
+            workflow = build_sdxl_img2img_workflow(
+                checkpoint=model_name,
+                image_name=uploaded_ref,
                 prompt=prompt,
+                negative_prompt=negative_prompt,
                 width=width,
                 height=height,
                 steps=steps,
-                cfg=1.0 if cfg > 2.5 else cfg,
+                cfg=cfg,
                 seed=actual_seed,
+                denoise=denoise,
                 batch_size=batch_size,
+                sampler_name=sampler_name,
+                scheduler=scheduler,
             )
         else:
             workflow = build_sdxl_workflow(

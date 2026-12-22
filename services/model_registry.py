@@ -1,6 +1,7 @@
 """Model capability registry and style-aware routing for local ComfyUI models."""
 
 from dataclasses import dataclass
+import re
 
 from services.style_system import StylePreset
 
@@ -87,6 +88,25 @@ def classify_checkpoint(model_id: str, pipeline: str = "sdxl") -> ModelCapabilit
         )
 
     if pipeline == "flux":
+        if "kontext" in low:
+            return ModelCapability(
+                provider="comfyui",
+                pipeline="flux",
+                model_id=model_id,
+                display_name="FLUX.1 Kontext [dev]",
+                version="Kontext",
+                style_family="flux",
+                supported_tasks=("text_to_image", "image_reference", "image_edit"),
+                supported_styles=_GENERAL_IMAGE_STYLES,
+                supports_negative_prompt=False,
+                supports_reference_image=True,
+                supports_seed=True,
+                default_steps=20,
+                default_cfg=1.0,
+                default_sampler="euler",
+                default_scheduler="simple",
+                known_limitations="Native instruction-based image editing model. Negative prompts are ignored.",
+            )
         return ModelCapability(
             provider="comfyui",
             pipeline="flux",
@@ -223,6 +243,19 @@ def classify_checkpoint(model_id: str, pipeline: str = "sdxl") -> ModelCapabilit
     )
 
 
+_EXPLICIT_TERMS = (
+    "nude", "naked", "nsfw", "topless", "bottomless", "undress", "unclothed",
+    "lingerie", "bikini", "erotic", "explicit", "hentai", "ecchi", "uncensored",
+    "boudoir", "sensual", "breasts", "nipples", "pussy", "cock", "sex",
+)
+
+
+def is_explicit_request(text: str) -> bool:
+    """Return True if the prompt asks for explicit, adult, or undressed content."""
+    low = (text or "").lower()
+    return any(re.search(rf"\b{re.escape(t)}\b", low) for t in _EXPLICIT_TERMS)
+
+
 def _photorealistic_rank(cap: ModelCapability) -> tuple[int, str]:
     low = cap.model_id.lower()
     if "realvisxl" in low and "lightning" in low:
@@ -247,10 +280,38 @@ def _anime_rank(cap: ModelCapability) -> tuple[int, str]:
     return (10, low)
 
 
+def _explicit_photoreal_rank(cap: ModelCapability) -> tuple[int, str]:
+    low = cap.model_id.lower()
+    if "ponyrealism" in low:
+        return (0, low)
+    if "babesbystableyogi" in low:
+        return (1, low)
+    if "juggernautxl" in low:
+        return (2, low)
+    if "realvisxl" in low and "lightning" not in low:
+        return (3, low)
+    return (10, low)
+
+
+def _explicit_anime_rank(cap: ModelCapability) -> tuple[int, str]:
+    low = cap.model_id.lower()
+    if "hassaku" in low:
+        return (0, low)
+    if "autismmix" in low:
+        return (1, low)
+    if "prefectpony" in low:
+        return (2, low)
+    if "ponydiffusion" in low:
+        return (3, low)
+    return (10, low)
+
+
 def select_best_model(
     installed_models: list[tuple[str, str]],
     style: StylePreset,
     explicit_model: str = "",
+    has_references: bool = False,
+    is_explicit: bool = False,
 ) -> tuple[ModelCapability | None, str]:
     """
     Select the best compatible model for `style`, or validate `explicit_model`.
@@ -276,6 +337,23 @@ def select_best_model(
         return chosen, warning
 
     # Auto (Style-Aware) selection
+    if is_explicit:
+        sdxl_caps = [c for c in caps if c.pipeline == "sdxl"]
+        if sdxl_caps:
+            if style.id in ("anime", "illustration"):
+                anime_explicit = [c for c in sdxl_caps if c.style_family == "anime"]
+                if anime_explicit:
+                    anime_explicit.sort(key=_explicit_anime_rank)
+                    return anime_explicit[0], ""
+            sdxl_caps.sort(key=_explicit_photoreal_rank)
+            return sdxl_caps[0], ""
+
+    # If reference image(s) are attached, prefer native image-editing models (e.g. FLUX.1 Kontext)
+    if has_references:
+        kontext_caps = [c for c in caps if "kontext" in c.model_id.lower()]
+        if kontext_caps:
+            return kontext_caps[0], ""
+
     compatible = [c for c in caps if style.id in c.supported_styles]
     if not compatible:
         # Fallback to general or first available, with explicit warning

@@ -439,10 +439,10 @@ class MemoryStore:
     def get_session_messages(self, session_id: str, limit: int = 100):
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT role, content FROM messages WHERE session_id = ? ORDER BY id ASC LIMIT ?",
+                "SELECT role, content, created_at FROM messages WHERE session_id = ? ORDER BY id ASC LIMIT ?",
                 (session_id, limit),
             ).fetchall()
-        return [{"role": r, "content": c} for r, c in rows]
+        return [{"role": r, "content": c, "created_at": ts} for r, c, ts in rows]
 
     def get_recent_messages(self, limit: int = 10, session_id: str = None):
         with self._connect() as conn:

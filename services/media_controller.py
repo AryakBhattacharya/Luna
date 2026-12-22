@@ -11,7 +11,7 @@ from services.comfy_client import ComfyClient
 from services.generation_logger import GenerationLogEntry, GenerationLogger
 from services.image_generator import generate_image
 from services.media_job_store import MediaJob, MediaJobStore
-from services.model_registry import select_best_model
+from services.model_registry import is_explicit_request, select_best_model
 from services.prompt_builder import PromptBuilder, VisualBible
 from services.prompt_fidelity import validate_image_fidelity
 from services.prompt_intelligence import (
@@ -47,6 +47,11 @@ _REFINE_CUES = (
     "more expressive", "background music", "scene ",
 )
 
+_REPEAT_IMAGE_CUES = (
+    "do the same", "same thing", "same for this", "same style",
+    "like the last", "like before", "apply the same", "now this",
+)
+
 
 @dataclass
 class IntentResult:
@@ -65,6 +70,8 @@ def classify_media_intent(
     active_project_id: str = "",
     last_image_path: str = "",
     has_image_attachment: bool = False,
+    last_image_style: str = "",
+    last_image_instruction: str = "",
 ) -> IntentResult:
     """Distinguish conversational questions from genuine media generation / refinement requests."""
     raw = (text or "").strip()
@@ -75,6 +82,17 @@ def classify_media_intent(
     # Never trigger generation for informational questions about images/videos
     if any(low.startswith(q) for q in _QUESTION_PREFIXES):
         return IntentResult(intent="normal_chat")
+
+    # Follow-up repeat cue with a newly attached image (e.g. "do the same for this now")
+    if has_image_attachment and any(cue in low for cue in _REPEAT_IMAGE_CUES):
+        eff_prompt = last_image_instruction or "transform this image into the same style"
+        eff_style = last_image_style or "photorealistic"
+        return IntentResult(
+            intent="image_edit",
+            prompt=eff_prompt,
+            title=f"{raw[:44].strip()}",
+            style_preset=eff_style,
+        )
 
     # Check refinement of an active video project in conversation
     if active_project_id and any(cue in low for cue in _REFINE_CUES):
@@ -94,6 +112,15 @@ def classify_media_intent(
         )
     )
     if not has_create and not explicit_image_phrase:
+        if has_image_attachment:
+            _detected_style, _style_src = classify_visual_style(raw, media_type="image")
+            if _style_src == "prompt":
+                return IntentResult(
+                    intent="image_edit",
+                    prompt=raw,
+                    title=raw[:44].strip(),
+                    style_preset=_detected_style,
+                )
         return IntentResult(intent="normal_chat")
 
     mentions_video = any(
@@ -170,7 +197,10 @@ class MediaController:
 
     def list_installed_image_models(self) -> list[tuple[str, str]]:
         ckpts = self.comfy.list_models("checkpoints")
-        unets = self.comfy.list_models("diffusion_models") + self.comfy.list_models("unet")
+        unets = [
+            u for u in (self.comfy.list_models("diffusion_models") + self.comfy.list_models("unet"))
+            if not any(v in u.lower() for v in ("wan", "ltx", "svd", "hunyuanvideo"))
+        ]
         return [("sdxl", c) for c in ckpts] + [("flux", u) for u in unets]
 
     def list_installed_video_models(self) -> list[tuple[str, str]]:
@@ -255,21 +285,42 @@ class MediaController:
             if isinstance(r, dict) and r.get("path")
         ]
         effective_request = job.user_request
-        if refs and os.path.exists(refs[0].path):
+        target_style = plan.get("style_preset", "") or classify_visual_style(job.user_request, media_type="image")[0]
+        is_explicit = is_explicit_request(job.user_request)
+        has_kontext = any("kontext" in m[1].lower() for m in installed)
+        # Skip cloud VLM description for explicit requests or when native Kontext editing is available
+        if refs and os.path.exists(refs[0].path) and not is_explicit and not has_kontext:
             try:
                 from services.llm_client import LLMClient
-                desc = LLMClient().analyze_image(
-                    refs[0].path,
-                    "Describe the main subject, character/person appearance, hair, clothing, pose, and setting in plain descriptive text (no JSON, no tool calls, no markdown).",
+                vlm_prompt = (
+                    "Describe ONLY the subject/character/creature/object in this image: "
+                    "appearance, colors, clothing or armor, pose, expression, and key accessories/setting. "
+                    "Do NOT mention the source medium (such as figurine, toy, statue, plastic, stand, "
+                    "illustration, drawing, or photo frame). Plain descriptive text only, no JSON or markdown."
                 )
+                desc = LLMClient().analyze_image(refs[0].path, vlm_prompt)
                 if desc and not desc.lstrip().startswith("{"):
-                    effective_request = f"{job.user_request}. Subject details from reference image: {desc.strip()}"
+                    cleaned_desc = desc.strip()
+                    req_low = (job.user_request or "").lower()
+                    noise_words = []
+                    for w in ("figurine", "figure", "statue", "toy", "plastic", "pedestal", "stand", "cartoon", "anime", "manga", "illustration", "sketch"):
+                        if w not in req_low:
+                            noise_words.append(w)
+                    if noise_words:
+                        cleaned_desc = re.sub(
+                            r"\b(" + "|".join(noise_words) + r")\b",
+                            "",
+                            cleaned_desc,
+                            flags=re.IGNORECASE,
+                        )
+                        cleaned_desc = " ".join(cleaned_desc.split())
+                    effective_request = f"{job.user_request}. {cleaned_desc}"
             except Exception:
                 pass
         processed = process_media_request(
             effective_request,
             media_type="image",
-            explicit_style=plan.get("style_preset", ""),
+            explicit_style=target_style,
             prompt_mode=plan.get("prompt_mode", "Direct"),
             creative_template_id=plan.get("creative_template", "none"),
             user_negative_prompt=plan.get("negative_prompt", ""),
@@ -283,6 +334,25 @@ class MediaController:
 
         aspect = plan.get("aspect_ratio", "16:9")
         w, h = (768, 1344) if aspect == "9:16" else ((1024, 1024) if aspect == "1:1" else (1344, 768))
+        ref_image_path = refs[0].path if refs and os.path.exists(refs[0].path) else ""
+        req_low = (job.user_request or "").lower()
+        user_forced_aspect = any(
+            tok in req_low for tok in ("16:9", "9:16", "1:1", "4:3", "3:4", "landscape", "portrait", "vertical", "square", "widescreen")
+        )
+        if ref_image_path and not user_forced_aspect:
+            # Match reference image aspect ratio so subjects aren't cropped or disfigured during img2img
+            try:
+                from PIL import Image
+                with Image.open(ref_image_path) as im:
+                    rw, rh = im.size
+                if rw > 0 and rh > 0:
+                    scale = 1024.0 / max(rw, rh)
+                    w = max(512, int(round((rw * scale) / 64.0) * 64))
+                    h = max(512, int(round((rh * scale) / 64.0) * 64))
+            except Exception:
+                pass
+        default_denoise = 0.74 if (ref_image_path and is_explicit) else (0.58 if ref_image_path else 1.0)
+        denoise = float(plan.get("denoise", default_denoise))
         steps = int(plan.get("steps") or (cap.default_steps if cap else 25))
         cfg = float(plan.get("cfg") or (cap.default_cfg if cap else 6.5))
         sampler_name = plan.get("sampler") or (cap.default_sampler if cap else "dpmpp_2m")
@@ -299,10 +369,16 @@ class MediaController:
             "cfg": cfg,
             "sampler": sampler_name,
             "scheduler": scheduler,
+            "denoise": denoise,
             "compatibility_warning": processed.compatibility_warning,
             "scene_plan": processed.scene_plan.to_dict() if processed.scene_plan else {},
         })
         _emit("GENERATING_REFERENCE_IMAGES", 10, plan=plan)
+
+        def _on_img_progress(step: int, total: int):
+            if total > 0:
+                pct = 12 + int(83 * (step / total))
+                _emit("RENDERING", max(12, min(95, pct)), plan=plan)
 
         with _GPU_SEMAPHORE:
             res = generate_image(
@@ -317,13 +393,18 @@ class MediaController:
                 seed=seed,
                 sampler_name=sampler_name,
                 scheduler=scheduler,
+                reference_image_path=ref_image_path,
+                denoise=denoise,
                 on_status=lambda _m: None,
+                on_progress=_on_img_progress,
                 cancel_check=cancel_check,
             )
 
         plan["seed"] = res.seed
         fidelity_dict = {}
-        if res.success and res.file_path and plan.get("validate_fidelity", True):
+        # Skip cloud Gemini fidelity validation for explicit/uncensored or reference-edit local generations
+        should_validate = bool(plan.get("validate_fidelity", True)) and not is_explicit and not ref_image_path
+        if res.success and res.file_path and should_validate:
             report = validate_image_fidelity(
                 res.file_path,
                 original_prompt=processed.original_prompt,

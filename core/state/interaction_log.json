@@ -6639,5 +6639,73 @@
     "insight_given": true,
     "insight_acknowledged": true,
     "misjudgment_occurred": false
+  },
+  {
+    "interaction_type": "llm_error",
+    "provider": "gemini",
+    "model": "gemini-3.1-flash-lite",
+    "error": "Error code: 503 - [{'error': {'code': 503, 'message': 'This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.', 'status': 'UNAVAILABLE'}}]"
+  },
+  {
+    "interaction_type": "llm_fallback",
+    "provider": "magnitude",
+    "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf"
+  },
+  {
+    "timestamp": "2026-12-21T18:13:44.910884",
+    "interaction_type": "conversation",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": true,
+    "directive_strength": "soft",
+    "action_completed": false,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": false,
+    "insight_acknowledged": false,
+    "misjudgment_occurred": false
+  },
+  {
+    "interaction_type": "llm_stream_error",
+    "provider": "magnitude",
+    "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf",
+    "error": "Request timed out."
+  },
+  {
+    "interaction_type": "llm_stream_error",
+    "provider": "magnitude",
+    "model": "hf:mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF/Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf",
+    "error": "Error code: 409 - {'error': {'message': 'Not enough GPU memory (VRAM) right now. This model needs 6.7 GB of GPU memory (VRAM) and 6.4 GB is available. Close other apps or services using the GPU, or choose a smaller model.', 'type': 'model_error', 'param': 'model', 'code': 'memory_shortage'}}"
+  },
+  {
+    "timestamp": "2026-12-22T07:49:37.087227",
+    "interaction_type": "conversation",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": false,
+    "directive_strength": "none",
+    "action_completed": false,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": false,
+    "insight_acknowledged": false,
+    "misjudgment_occurred": false
+  },
+  {
+    "timestamp": "2026-12-22T07:51:22.309738",
+    "interaction_type": "conversation",
+    "task_context": "uncategorized",
+    "emotional_signal_detected": "stable",
+    "friction_type": "none",
+    "directive_given": false,
+    "directive_strength": "none",
+    "action_completed": false,
+    "completion_latency_seconds": 0,
+    "user_resistance_level": 0.2,
+    "insight_given": false,
+    "insight_acknowledged": false,
+    "misjudgment_occurred": false
   }
 ]

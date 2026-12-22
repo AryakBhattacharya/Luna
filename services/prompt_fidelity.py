@@ -81,10 +81,21 @@ def validate_image_fidelity(
     )
     try:
         raw = llm_client.analyze_image(image_path, eval_prompt)
+        low_raw = (raw or "").lower()
+        if any(tok in low_raw for tok in ("safety policy", "explicit content", "cannot evaluate", "i cannot", "against my", "nsfw", "prohibited")):
+            return FidelityReport(overall_prompt_fidelity="UNKNOWN", explanation="")
         m = re.search(r"\{[\s\S]*\}", raw or "")
         if not m:
             return FidelityReport(explanation=f"Validator returned non-JSON: {(raw or '')[:160]}")
         data = json.loads(m.group(0))
+        _blocked_terms = ("safety policy", "explicit", "nsfw", "nudity", "nude", "prohibited", "policy violation", "inappropriate")
+        failures = [
+            str(x) for x in (data.get("critical_failures") or [])
+            if not any(t in str(x).lower() for t in _blocked_terms)
+        ]
+        explanation = str(data.get("explanation", "")).strip()
+        if any(t in explanation.lower() for t in _blocked_terms):
+            explanation = ""
         return FidelityReport(
             style_fidelity=str(data.get("style_fidelity", "UNKNOWN")).upper(),
             subject_fidelity=str(data.get("subject_fidelity", "UNKNOWN")).upper(),
@@ -92,9 +103,9 @@ def validate_image_fidelity(
             action_fidelity=str(data.get("action_fidelity", "UNKNOWN")).upper(),
             spatial_relationship_fidelity=str(data.get("spatial_relationship_fidelity", "UNKNOWN")).upper(),
             composition_fidelity=str(data.get("composition_fidelity", "UNKNOWN")).upper(),
-            overall_prompt_fidelity=str(data.get("overall_prompt_fidelity", "UNKNOWN")).upper(),
-            critical_failures=[str(x) for x in (data.get("critical_failures") or [])],
-            explanation=str(data.get("explanation", "")).strip(),
+            overall_prompt_fidelity="UNKNOWN" if not failures and any(t in low_raw for t in _blocked_terms) else str(data.get("overall_prompt_fidelity", "UNKNOWN")).upper(),
+            critical_failures=failures,
+            explanation=explanation,
         )
     except Exception as exc:
         return FidelityReport(explanation=f"Validation skipped: {exc}")

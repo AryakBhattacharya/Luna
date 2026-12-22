@@ -516,6 +516,7 @@ class ImageGenTab(QWidget):
             seed=self.seed_spin.value(),
             sampler_name=sampler,
             scheduler=scheduler,
+            reference_image_path=refs[0].path if refs else "",
             output_dir=self.dir_input.text(),
         )
         self._worker.status_updated.connect(self._on_status)

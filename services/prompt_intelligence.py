@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 import re
 
-from services.model_registry import ModelCapability, select_best_model
+from services.model_registry import ModelCapability, is_explicit_request, select_best_model
 from services.scene_understanding import (
     ScenePlan,
     build_composition_negatives,
@@ -54,13 +54,13 @@ class ProcessedMediaRequest:
 
 _IMAGE_STYLE_CUES: list[tuple[tuple[str, ...], str]] = [
     (("anime", "manga", "cel shaded", "cel-shaded"), "anime"),
-    (("photorealistic", "photograph", "photo of", "realistic", "candid photo", "dslr", "real life"), "photorealistic"),
+    (("photorealistic", "photograph", "photo of", "realistic", "candid photo", "dslr", "real life", "live action", "live-action", "real person", "real-life"), "photorealistic"),
     (("cinematic", "film still", "anamorphic", "35mm"), "cinematic"),
     (("watercolor", "aquarelle"), "watercolor"),
     (("oil painting", "impasto", "canvas painting"), "oil_painting"),
-    (("3d render", "cgi", "octane", "blender"), "3d_render"),
-    (("digital art", "concept art", "digital painting"), "digital_art"),
-    (("illustration", "illustrated", "storybook"), "illustration"),
+    (("3d render", "cgi", "octane", "blender", "pixar", "3d style"), "3d_render"),
+    (("digital art", "concept art", "digital painting", "cyberpunk", "sci-fi"), "digital_art"),
+    (("illustration", "illustrated", "storybook", "sketch", "pencil", "line art"), "illustration"),
     (("vintage", "retro photo", "kodachrome", "polaroid", "1970s", "1980s"), "vintage_photography"),
     (("minimalist", "minimalism"), "minimalist"),
     (("documentary", "photojournalism", "reportage"), "documentary_photography"),
@@ -231,13 +231,19 @@ def process_media_request(
         neg_parts.append(user_negative_prompt.strip())
     final_negative = ", ".join(neg_parts)
 
+    explicit_req = is_explicit_request(user_prompt)
     selected_cap, warning = select_best_model(
         installed_models or [],
         style=style,
         explicit_model=explicit_model,
+        has_references=bool(references),
+        is_explicit=explicit_req,
     )
     if selected_cap and not selected_cap.supports_negative_prompt:
         final_negative = ""
+    if selected_cap and any(k in selected_cap.model_id.lower() for k in ("pony", "autismmix", "hassaku", "babesbystableyogi")):
+        if "score_9" not in processed.lower():
+            processed = f"score_9, score_8_up, score_7_up, {processed}"
 
     return ProcessedMediaRequest(
         original_prompt=raw,
