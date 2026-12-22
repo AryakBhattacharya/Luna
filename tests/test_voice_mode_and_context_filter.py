@@ -470,6 +470,47 @@ class TestVoiceModeAndContextFilter(unittest.TestCase):
             used_prompt = mock_gen.call_args.kwargs["prompt"].lower()
             self.assertNotIn("figurine", used_prompt)
 
+    def test_adaptive_magnitude_timeout_and_empty_stream_bubble_cleanup(self):
+        from services.llm_client import LLMClient
+        from ui.main_window import MainWindow
+
+        client = LLMClient()
+        with patch.object(client, "_is_magnitude_worker_loaded", return_value=False):
+            t_cold = client._magnitude_timeout()
+            self.assertEqual(t_cold.read, 120.0)
+            self.assertEqual(t_cold.connect, 2.0)
+
+        with patch.object(client, "_is_magnitude_worker_loaded", return_value=True):
+            t_warm = client._magnitude_timeout()
+            self.assertEqual(t_warm.read, 45.0)
+            self.assertEqual(t_warm.connect, 2.0)
+
+        mock_ctrl = MagicMock()
+        mock_ctrl.audio_analyzer = AudioAnalyzer()
+        mock_ctrl.get_voice_settings.return_value = ("profile:Default", "cpu", False, "")
+        mock_ctrl.get_session_model.return_value = None
+        mock_ctrl.is_voice_ready.return_value = True
+        mock_ctrl.manager = MagicMock()
+        mock_ctrl.manager.list_sessions.return_value = []
+        mock_ctrl.manager.current_session_id = "s1"
+        mock_ctrl.manager.llm.get_active_model.return_value = None
+        mock_ctrl.manager.active_workspace = ""
+        mock_ctrl.manager.memory_store = MemoryStore(":memory:")
+
+        with patch("ui.main_window.UIController", return_value=mock_ctrl):
+            win = MainWindow()
+            try:
+                before = win.chat_layout.count()
+                win._on_voice_user_text("Also, uh...")
+                # User bubble + empty stream bubble added
+                self.assertEqual(win.chat_layout.count(), before + 2)
+                win.cancel_processing()
+                # Empty stream bubble removed, user bubble remains
+                self.assertEqual(win.chat_layout.count(), before + 1)
+                self.assertIsNone(win._stream_bubble)
+            finally:
+                win.close()
+
 
 if __name__ == "__main__":
     unittest.main()

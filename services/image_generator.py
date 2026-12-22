@@ -245,7 +245,7 @@ def build_flux_kontext_workflow(
     steps: int,
     cfg: float,
     seed: int,
-    guidance: float = 2.5,
+    guidance: float = 3.5,
 ) -> dict:
     """FLUX.1 Kontext native instruction-editing workflow."""
     unet_node_type = "UnetLoaderGGUF" if unet_name.lower().endswith(".gguf") else "UNETLoader"

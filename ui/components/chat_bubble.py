@@ -277,9 +277,9 @@ class ChatBubble(QWidget):
             outer.addStretch()
 
     def _safe_emit_image(self, idx: int, data: bytes) -> None:
-        if getattr(self, "_is_destroyed", False):
-            return
         try:
+            if getattr(self, "_is_destroyed", False):
+                return
             self._image_loaded.emit(idx, data)
         except RuntimeError:
             pass

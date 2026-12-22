@@ -1563,7 +1563,11 @@ class MainWindow(QWidget):
             self.voice_worker.cancel()
         self.controller.stop_speaking()
         self.remove_typing()
-        self._stream_bubble = None
+        if self._stream_bubble is not None:
+            if not self._stream_bubble.label.text().strip():
+                self._stream_bubble.setParent(None)
+                self._stream_bubble.deleteLater()
+            self._stream_bubble = None
         self.mic_btn.setEnabled(True)
         self._set_processing(False)
         self.pill.hide()

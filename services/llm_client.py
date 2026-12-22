@@ -198,27 +198,34 @@ class LLMClient:
         candidates: list[tuple[str, str]] = []
 
         if provider == "magnitude":
-            free_ram_mb, free_vram_mb = self._get_available_memory_mb()
-            if self._can_fit_magnitude_model(model_name, free_ram_mb, free_vram_mb):
-                candidates.append((provider, model_name))
-                if self.low_resource_model and self.low_resource_model != model_name:
-                    if self._can_fit_magnitude_model(self.low_resource_model, free_ram_mb, free_vram_mb):
-                        candidates.append(("magnitude", self.low_resource_model))
-            elif self.low_resource_model and self.low_resource_model != model_name and self._can_fit_magnitude_model(
-                self.low_resource_model, free_ram_mb, free_vram_mb
-            ):
-                vram_str = f"{free_vram_mb:.0f} MB" if free_vram_mb is not None else "N/A"
+            from services.magnitude_lifecycle import is_magnitude_running
+            if not is_magnitude_running(timeout=0.5):
                 print(
-                    f"[LLM preflight] Low memory (RAM={free_ram_mb:.0f} MB, VRAM={vram_str}) "
-                    f"for {model_name} -> switching to {self.low_resource_model}"
+                    f"[LLM preflight] Magnitude server not reachable at 127.0.0.1:10100 "
+                    f"-> fast fallback to {fb_provider}/{fb_model}"
                 )
-                candidates.append(("magnitude", self.low_resource_model))
             else:
-                vram_str = f"{free_vram_mb:.0f} MB" if free_vram_mb is not None else "N/A"
-                print(
-                    f"[LLM preflight] Low memory (RAM={free_ram_mb:.0f} MB, VRAM={vram_str}) "
-                    f"for local Magnitude -> fast fallback to {fb_provider}/{fb_model}"
-                )
+                free_ram_mb, free_vram_mb = self._get_available_memory_mb()
+                if self._can_fit_magnitude_model(model_name, free_ram_mb, free_vram_mb):
+                    candidates.append((provider, model_name))
+                    if self.low_resource_model and self.low_resource_model != model_name:
+                        if self._can_fit_magnitude_model(self.low_resource_model, free_ram_mb, free_vram_mb):
+                            candidates.append(("magnitude", self.low_resource_model))
+                elif self.low_resource_model and self.low_resource_model != model_name and self._can_fit_magnitude_model(
+                    self.low_resource_model, free_ram_mb, free_vram_mb
+                ):
+                    vram_str = f"{free_vram_mb:.0f} MB" if free_vram_mb is not None else "N/A"
+                    print(
+                        f"[LLM preflight] Low memory (RAM={free_ram_mb:.0f} MB, VRAM={vram_str}) "
+                        f"for {model_name} -> switching to {self.low_resource_model}"
+                    )
+                    candidates.append(("magnitude", self.low_resource_model))
+                else:
+                    vram_str = f"{free_vram_mb:.0f} MB" if free_vram_mb is not None else "N/A"
+                    print(
+                        f"[LLM preflight] Low memory (RAM={free_ram_mb:.0f} MB, VRAM={vram_str}) "
+                        f"for local Magnitude -> fast fallback to {fb_provider}/{fb_model}"
+                    )
         else:
             candidates.append((provider, model_name))
 
@@ -227,11 +234,16 @@ class LLMClient:
 
         return candidates
 
+    def _magnitude_timeout(self) -> httpx.Timeout:
+        """Allow 120s for initial cold-load from disk, 45s once worker is warm, 2s connect."""
+        read_sec = 45.0 if self._is_magnitude_worker_loaded() else 120.0
+        return httpx.Timeout(read_sec, connect=2.0)
+
     def call_model(self, provider_name: str, model_name: str, messages: list, tools: list = None):
         client = self._get_client(provider_name)
         config = self._model_params(model_name)
 
-        timeout = httpx.Timeout(120.0, connect=3.0) if provider_name == "magnitude" else httpx.Timeout(45.0, connect=5.0)
+        timeout = self._magnitude_timeout() if provider_name == "magnitude" else httpx.Timeout(45.0, connect=5.0)
         kwargs = {
             "model": model_name,
             "messages": messages,
@@ -276,7 +288,7 @@ class LLMClient:
             try:
                 client = self._get_client(prov)
                 config = self._model_params(mod)
-                timeout = httpx.Timeout(120.0, connect=3.0) if prov == "magnitude" else httpx.Timeout(45.0, connect=5.0)
+                timeout = self._magnitude_timeout() if prov == "magnitude" else httpx.Timeout(45.0, connect=5.0)
                 stream_kwargs = {
                     "model": mod,
                     "messages": messages,
@@ -289,10 +301,14 @@ class LLMClient:
                 if config.get("reasoning_effort") is not None:
                     stream_kwargs["reasoning_effort"] = config["reasoning_effort"]
                 stream = client.chat.completions.create(**stream_kwargs)
+                yielded_any = False
                 for chunk in stream:
                     delta = chunk.choices[0].delta.content if chunk.choices else None
                     if delta:
+                        yielded_any = True
                         yield delta
+                if not yielded_any:
+                    raise RuntimeError("Empty stream response from provider")
                 return
             except Exception as e:
                 errors.append(f"{prov}/{mod}: {self._summarize_error(e)}")

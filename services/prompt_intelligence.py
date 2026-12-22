@@ -241,6 +241,17 @@ def process_media_request(
     )
     if selected_cap and not selected_cap.supports_negative_prompt:
         final_negative = ""
+    if selected_cap and "kontext" in selected_cap.model_id.lower() and references:
+        # Kontext expects a direct natural-language edit instruction, not spatial T2I boilerplate
+        low_raw = raw.lower().strip()
+        if low_raw in ("make this realistic", "make it realistic", "make this photorealistic", "realistic"):
+            processed = (
+                "Convert this image into a realistic live-action photograph with natural lighting, "
+                "authentic real-world textures, realistic skin, hair, and materials while preserving "
+                "the exact subjects, pose, and composition."
+            )
+        else:
+            processed = raw
     if selected_cap and any(k in selected_cap.model_id.lower() for k in ("pony", "autismmix", "hassaku", "babesbystableyogi")):
         if "score_9" not in processed.lower():
             processed = f"score_9, score_8_up, score_7_up, {processed}"
