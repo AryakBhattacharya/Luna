@@ -28,12 +28,9 @@ class LLMClient:
         self.routing = self.model_config.get("routing", {})
         self.default_model = self.model_config.get(
             "default_model",
-            "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf",
-        )
-        self.low_resource_model = self.model_config.get(
-            "low_resource_model",
             "hf:mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF/Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf",
         )
+        self.low_resource_model = self.model_config.get("low_resource_model")
         self.fallback_model = self.model_config.get("fallback_model", "gemini-3.1-flash-lite")
         self._override_route = None
         self._reasoning_effort_override = None
@@ -65,14 +62,9 @@ class LLMClient:
             {"label": "Gemini 3.1 Flash Lite (Fast)", "provider": "gemini", "model": "gemini-3.1-flash-lite"},
             {"label": "Gemini 4 Hydrogen (Unified)", "provider": "gemini", "model": "gemini-4-hydrogen"},
             {
-                "label": "Huihui Qwen 3.5 35B-A3B Abliterated (Magnitude)",
+                "label": "Huihui Qwen 3.5 9B Abliterated (Magnitude)",
                 "provider": "magnitude",
-                "model": "hf:mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-GGUF/Huihui-Qwen3.5-35B-A3B-abliterated.Q4_K_M.gguf",
-            },
-            {
-                "label": "Huihui Qwen 3.5 9B Abliterated (Magnitude - Low Resource)",
-                "provider": "magnitude",
-                "model": self.low_resource_model,
+                "model": self.default_model,
             },
             {"label": "GPT-4o Mini (OpenAI)", "provider": "openai", "model": "gpt-4o-mini"},
             {"label": "GPT-4o (OpenAI)", "provider": "openai", "model": "gpt-4o"},
@@ -180,9 +172,8 @@ class LLMClient:
             # Worker already holds its model; only block if system RAM is critically exhausted.
             return free_ram_mb >= 1000
 
-        is_heavy = "35b" in model_name.lower() or model_name == self.default_model
-        min_ram_mb = 3200 if is_heavy else 1000
-        min_vram_mb = 6000 if is_heavy else 4800
+        min_ram_mb = 1000
+        min_vram_mb = 4800
 
         if free_ram_mb < min_ram_mb:
             return False

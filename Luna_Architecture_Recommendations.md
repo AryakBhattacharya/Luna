@@ -15,7 +15,7 @@
 ## 2. Local vs. Cloud Boundary & Hardware Constraints (8 GB VRAM)
 | Capability | Runs Locally (Offline, \$0) | Requires Internet / Cloud API |
 |---|---|---|
-| Chat & Persona | Magnitude (`Qwen3.5-35B/9B` GGUF) | Gemini / OpenAI fallback |
+| Chat & Persona | Magnitude (`Qwen3.5-9B` GGUF) | Gemini / OpenAI fallback |
 | Voice STT & TTS | `faster-whisper`, Silero VAD, Kokoro ONNX, `xtts_v2`, `pyttsx3` | `edge_tts` (fallback) |
 | Knowledge & RAG | `document_parser.py`, SQLite FTS5 + `scikit-learn` TF-IDF | — |
 | Creative Media | ComfyUI (SDXL/FLUX/Wan/LTX), MusicGen, FFmpeg | `yt-dlp` downloads |

@@ -9,7 +9,7 @@
   - Primary GUI: `main.py` (PyQt6 desktop app, loads `torch` before `PyQt6` to avoid `c10.dll` `WinError 1114`, registers `Alt+Space` global hotkey via `HotkeyFilter`, manages `magnitude serve` lifecycle).
   - CLI: `cli_main.py` (auto-elevates on Windows, runs wake-word + STT + TTS loop).
 - **Split-Brain LLM Client (`services/llm_client.py`, `config/model_config.json`)**:
-  - Routes `conversation` (local Magnitude GGUF: `Huihui-Qwen3.5-35B-A3B-abliterated` / `9B`), `factual` (`gemini-3.1-flash-lite`), and `tool` (`gemini-3.1-flash-lite`) with automatic RAM/VRAM-aware fallback.
+  - Routes `conversation` (local Magnitude GGUF: `Huihui-Qwen3.5-9B-abliterated`), `factual` (`gemini-3.1-flash-lite`), and `tool` (`gemini-3.1-flash-lite`) with automatic RAM/VRAM-aware fallback.
   - Supports per-session model overrides, streaming (`generate_response_stream`), vision (`analyze_image`), and `reasoning_effort` toggle.
 - **Cognitive & Personality Engine (`engine/`)**:
   - `ConversationManager` (`engine/conversation_manager.py`): Orchestrates tool routing, conversation mode, session persistence, and background fact/reflection extraction.
