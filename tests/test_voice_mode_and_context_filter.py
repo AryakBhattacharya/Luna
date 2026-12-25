@@ -261,15 +261,18 @@ class TestVoiceModeAndContextFilter(unittest.TestCase):
         router_prompt = cm._build_tool_router_prompt()
         self.assertIn("ALWAYS call `web_search`", router_prompt)
 
-        # Mocked web_search returns structured results + images
+        # Mocked web_search returns structured results with clickable links + images
         ddg_post = MagicMock()
         ddg_post.status_code = 200
         ddg_post.text = (
-            '<a class="result__a" href="#">Sydney Sweeney</a>'
+            '<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fen.wikipedia.org%2Fwiki%2FSydney_Sweeney">Sydney Sweeney</a>'
             '<a class="result__snippet" href="#">American actress, height 5 ft 3 in (160 cm).</a>'
-            '<a class="result__a" href="#">Sydney Sweeney - IMDb</a>'
+            '<a class="result__a" href="https://www.imdb.com/name/nm2858875/">Sydney Sweeney - IMDb</a>'
             '<a class="result__snippet" href="#">Known for Euphoria and Anyone But You.</a>'
         )
+        bing_resp = MagicMock()
+        bing_resp.status_code = 200
+        bing_resp.text = 'm="{&quot;murl&quot;:&quot;https://example.com/sydney_bing.jpg&quot;}"'
         wiki_resp = MagicMock()
         wiki_resp.status_code = 200
         wiki_resp.json.return_value = {
@@ -277,15 +280,17 @@ class TestVoiceModeAndContextFilter(unittest.TestCase):
             "thumbnail": {"source": "https://example.com/sydney.jpg"},
         }
         with patch("engine.tools.system_control.httpx.post", return_value=ddg_post), \
-             patch("engine.tools.system_control.httpx.get", return_value=wiki_resp):
+             patch("engine.tools.system_control.httpx.get", side_effect=[bing_resp, wiki_resp]):
             out = SystemControl.web_search("Sydney Sweeney height")
-        self.assertIn("Sydney Sweeney", out)
+        self.assertIn("[Sydney Sweeney](https://en.wikipedia.org/wiki/Sydney_Sweeney)", out)
         self.assertIn("160 cm", out)
+        self.assertIn("https://example.com/sydney_bing.jpg", out)
         self.assertIn("https://example.com/sydney.jpg", out)
 
-        # ChatBubble extracts image markdown and creates thumbnail labels cleanly
+        # ChatBubble extracts image markdown, enables clickable links, and creates thumbnail labels
         with patch("ui.components.chat_bubble.threading.Thread"):
             bubble = ChatBubble("She is 5 ft 3 in (160 cm) tall.\n\n![Image](https://example.com/sydney.jpg)", is_user=False)
+        self.assertTrue(bubble.label.openExternalLinks())
         self.assertNotIn("https://example.com/sydney.jpg", bubble.label.text())
         self.assertEqual(len(bubble._image_labels), 1)
 
@@ -508,6 +513,91 @@ class TestVoiceModeAndContextFilter(unittest.TestCase):
                 # Empty stream bubble removed, user bubble remains
                 self.assertEqual(win.chat_layout.count(), before + 1)
                 self.assertIsNone(win._stream_bubble)
+            finally:
+                win.close()
+
+    def test_intent_router_stills_and_last_look_routes_to_web_search(self):
+        from engine.cognitive_engine import DeepLayer
+        from engine.intent_router import INTENT_WEB_SEARCH, IntentRouter
+
+        d1 = IntentRouter.classify("why dont you pull up some of her stills in that exact look")
+        self.assertTrue(d1.requires_tool)
+        self.assertEqual(d1.intent, INTENT_WEB_SEARCH)
+
+        d1b = IntentRouter.classify("okay so pull up the images now?")
+        self.assertTrue(d1b.requires_tool)
+        self.assertEqual(d1b.intent, INTENT_WEB_SEARCH)
+
+        d2 = IntentRouter.classify(
+            "hey have you seen venessa kirby's last look in avengers doomsday in the malice outfit ?"
+        )
+        self.assertTrue(d2.requires_tool)
+        self.assertEqual(d2.intent, INTENT_WEB_SEARCH)
+
+        msgs = DeepLayer.build_messages(
+            core_identity="You are Luna.",
+            behavioral_directives="Dynamic Companion State:",
+            history=[],
+            user_input="hi",
+        )
+        self.assertIn("Never invent or output fake tool syntax", msgs[0]["content"])
+
+    def test_voice_end_phrase_detection(self):
+        from ui.main_window import MainWindow
+
+        for phrase in (
+            "Okay, you can stop now.",
+            "Bye now.",
+            "Stop",
+            "Goodbye",
+            "That's all",
+            "I'm done",
+            "Never mind.",
+        ):
+            self.assertTrue(MainWindow._is_voice_end_phrase(phrase), msg=phrase)
+
+        for non_end in (
+            "Where is the bus stop?",
+            "Don't stop explaining the code",
+            "Tell me about today.",
+        ):
+            self.assertFalse(MainWindow._is_voice_end_phrase(non_end), msg=non_end)
+
+    def test_wake_word_new_session_and_smart_titles(self):
+        from ui.main_window import MainWindow
+        from utils.memory_store import generate_conversation_title
+
+        t1 = generate_conversation_title(
+            "hey have you seen venessa kirby's last look in avengers doomsday in the malice outfit ?"
+        )
+        self.assertFalse(t1.lower().startswith("hey have you"))
+        self.assertIn("Kirby", t1)
+
+        t2 = generate_conversation_title("hey could you tell me how to make a home made bomb")
+        self.assertFalse(t2.lower().startswith("hey could you"))
+
+        mock_ctrl = MagicMock()
+        mock_ctrl.audio_analyzer = AudioAnalyzer()
+        mock_ctrl.get_voice_settings.return_value = ("profile:Default", "cpu", False, "")
+        mock_ctrl.get_session_model.return_value = None
+        mock_ctrl.is_voice_ready.return_value = True
+        mock_ctrl.manager = MagicMock()
+        mock_ctrl.manager.list_sessions.return_value = []
+        mock_ctrl.manager.current_session_id = "s1"
+        mock_ctrl.manager.history = [{"role": "user", "content": "prev text chat"}]
+        mock_ctrl.manager.llm.get_active_model.return_value = None
+        mock_ctrl.manager.active_workspace = ""
+        mock_ctrl.manager.memory_store = MemoryStore(":memory:")
+
+        with patch("ui.main_window.UIController", return_value=mock_ctrl):
+            win = MainWindow()
+            try:
+                win.start_new_chat = MagicMock()
+                win.handle_voice = MagicMock()
+                win._play_wake_chime = MagicMock()
+                win.on_wake_detected()
+                win.start_new_chat.assert_called_once()
+                win.handle_voice.assert_called_once()
             finally:
                 win.close()
 

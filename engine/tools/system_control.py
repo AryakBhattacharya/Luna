@@ -356,7 +356,7 @@ class SystemControl:
             if u not in image_urls and len(image_urls) < 3:
                 image_urls.append(u)
 
-        # 2. DuckDuckGo HTML Search (fast, non-JS-gated titles & snippets)
+        # 2. Web Search (titles, links & snippets)
         try:
             ddg_resp = httpx.post(
                 "https://html.duckduckgo.com/html/",
@@ -367,17 +367,33 @@ class SystemControl:
             )
             if ddg_resp.status_code == 200 and ddg_resp.text:
                 body = ddg_resp.text
-                titles = re.findall(r'class="result__a"[^>]*>(.*?)</a>', body, re.DOTALL | re.IGNORECASE)
+                title_links = re.findall(
+                    r'class="result__a"[^>]*href="([^"]*)"[^>]*>(.*?)</a>',
+                    body,
+                    re.DOTALL | re.IGNORECASE,
+                )
                 snippets = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', body, re.DOTALL | re.IGNORECASE)
                 for idx, raw_snip in enumerate(snippets[:6]):
                     snip = html.unescape(re.sub(r"<[^>]+>", " ", raw_snip))
                     snip = " ".join(snip.split()).strip()
                     if not snip or len(snip) < 15:
                         continue
-                    title = ""
-                    if idx < len(titles):
-                        title = html.unescape(re.sub(r"<[^>]+>", "", titles[idx])).strip()
-                    results.append(f"{len(results) + 1}. {title}: {snip}" if title else f"{len(results) + 1}. {snip}")
+                    title, link = "", ""
+                    if idx < len(title_links):
+                        raw_href, raw_title = title_links[idx]
+                        title = html.unescape(re.sub(r"<[^>]+>", "", raw_title)).strip()
+                        href = html.unescape(raw_href).strip()
+                        m_uddg = re.search(r"[?&]uddg=([^&]+)", href)
+                        if m_uddg:
+                            link = urllib.parse.unquote(m_uddg.group(1))
+                        elif href.startswith("http"):
+                            link = href
+                    if title and link:
+                        results.append(f"{len(results) + 1}. [{title}]({link}): {snip}")
+                    elif title:
+                        results.append(f"{len(results) + 1}. {title}: {snip}")
+                    else:
+                        results.append(f"{len(results) + 1}. {snip}")
         except Exception:
             pass
 
@@ -395,12 +411,29 @@ class SystemControl:
                     root = ET.fromstring(rss_resp.text)
                     for item in root.findall(".//item")[:4]:
                         title = (item.findtext("title") or "").strip()
+                        link = (item.findtext("link") or "").strip()
                         pub = (item.findtext("pubDate") or "").strip()
                         if title:
-                            entry = f"{len(results) + 1}. {title}" + (f" ({pub})" if pub else "")
+                            label = f"[{title}]({link})" if link else title
+                            entry = f"{len(results) + 1}. {label}" + (f" ({pub})" if pub else "")
                             results.append(entry)
             except Exception:
                 pass
+
+        # 4. Image extraction (Bing Images / Google Images) for visual queries
+        try:
+            img_resp = httpx.get(
+                "https://www.bing.com/images/search",
+                params={"q": q_clean, "form": "HDRSC2", "first": "1"},
+                headers=headers,
+                timeout=6,
+                follow_redirects=True,
+            )
+            if img_resp.status_code == 200 and img_resp.text:
+                for m_url in re.findall(r'murl(?:&quot;|"):\s*(?:&quot;|")(https://[^"&]+)', img_resp.text):
+                    _add_image(m_url)
+        except Exception:
+            pass
 
         # 4. Wikipedia REST summary & image fallback for entity/encyclopedic queries
         try:

@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import httpx
 import psutil
 from openai import OpenAI
@@ -34,6 +35,31 @@ class LLMClient:
         self.fallback_model = self.model_config.get("fallback_model", "gemini-3.1-flash-lite")
         self._override_route = None
         self._reasoning_effort_override = None
+        self._turn_metrics = {
+            "model_init_time_ms": 0.0,
+            "ttft_ms": 0.0,
+            "generation_time_ms": 0.0,
+            "external_llm_calls": 0,
+            "local_llm_calls": 0,
+            "calls": [],
+        }
+
+    def reset_turn_metrics(self):
+        self._turn_metrics = {
+            "model_init_time_ms": 0.0,
+            "ttft_ms": 0.0,
+            "generation_time_ms": 0.0,
+            "external_llm_calls": 0,
+            "local_llm_calls": 0,
+            "calls": [],
+        }
+
+    def get_turn_metrics(self) -> dict:
+        return dict(self._turn_metrics)
+
+    @staticmethod
+    def is_external_provider(provider_name: str) -> bool:
+        return (provider_name or "").lower() != "magnitude"
 
     def set_reasoning_effort(self, effort: str | None):
         """Override reasoning_effort (e.g. 'high' or 'none') for local Magnitude models."""
@@ -82,6 +108,7 @@ class LLMClient:
         if provider_name in self._clients:
             return self._clients[provider_name]
 
+        t0 = time.perf_counter()
         provider = self.providers.get(provider_name, {})
         base_url = provider.get("base_url")
         api_key_env = provider.get("api_key_env", "OPENAI_API_KEY")
@@ -93,6 +120,8 @@ class LLMClient:
 
         client = OpenAI(**kwargs)
         self._clients[provider_name] = client
+        init_ms = (time.perf_counter() - t0) * 1000.0
+        self._turn_metrics["model_init_time_ms"] += init_ms
         return client
 
     def _get_route(self, tool_mode: bool = False, role: str = None):
@@ -230,6 +259,24 @@ class LLMClient:
         read_sec = 45.0 if self._is_magnitude_worker_loaded() else 120.0
         return httpx.Timeout(read_sec, connect=2.0)
 
+    def _record_call_metric(self, provider_name: str, model_name: str, role: str, ttft_ms: float, gen_ms: float):
+        is_ext = self.is_external_provider(provider_name)
+        if is_ext:
+            self._turn_metrics["external_llm_calls"] += 1
+        else:
+            self._turn_metrics["local_llm_calls"] += 1
+        if self._turn_metrics["ttft_ms"] == 0.0 and ttft_ms > 0.0:
+            self._turn_metrics["ttft_ms"] = ttft_ms
+        self._turn_metrics["generation_time_ms"] += gen_ms
+        self._turn_metrics["calls"].append({
+            "provider": provider_name,
+            "model": model_name,
+            "role": role,
+            "external": is_ext,
+            "ttft_ms": round(ttft_ms, 3),
+            "generation_time_ms": round(gen_ms, 3),
+        })
+
     def call_model(self, provider_name: str, model_name: str, messages: list, tools: list = None):
         client = self._get_client(provider_name)
         config = self._model_params(model_name)
@@ -249,7 +296,16 @@ class LLMClient:
             kwargs["tools"] = tools
             kwargs["tool_choice"] = "auto"
 
+        t0 = time.perf_counter()
         response = client.chat.completions.create(**kwargs)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        self._record_call_metric(
+            provider_name,
+            model_name,
+            "tool" if tools else "generation",
+            ttft_ms=elapsed_ms,
+            gen_ms=elapsed_ms,
+        )
         return response.choices[0].message
 
     @staticmethod
@@ -291,15 +347,27 @@ class LLMClient:
                 }
                 if config.get("reasoning_effort") is not None:
                     stream_kwargs["reasoning_effort"] = config["reasoning_effort"]
+                t0 = time.perf_counter()
                 stream = client.chat.completions.create(**stream_kwargs)
                 yielded_any = False
+                ttft_ms = 0.0
                 for chunk in stream:
                     delta = chunk.choices[0].delta.content if chunk.choices else None
                     if delta:
-                        yielded_any = True
+                        if not yielded_any:
+                            ttft_ms = (time.perf_counter() - t0) * 1000.0
+                            yielded_any = True
                         yield delta
                 if not yielded_any:
                     raise RuntimeError("Empty stream response from provider")
+                gen_ms = (time.perf_counter() - t0) * 1000.0
+                self._record_call_metric(
+                    prov,
+                    mod,
+                    role or ("tool" if tool_mode else "conversation"),
+                    ttft_ms=ttft_ms,
+                    gen_ms=gen_ms,
+                )
                 return
             except Exception as e:
                 errors.append(f"{prov}/{mod}: {self._summarize_error(e)}")

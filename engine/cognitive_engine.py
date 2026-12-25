@@ -310,6 +310,7 @@ class DeepLayer:
                 "- Stop once the question is answered. Do not end every reply with a follow-up question or forced reflection.\n"
                 "- Never force metaphors, analogies, or connections to the user's profession, projects, or personal background.\n"
                 "- Never describe your internal reasoning, response structure, or why you phrased something a certain way unless asked.\n"
+                "- Never invent or output fake tool syntax (such as `[tool: ...]` or placeholder `example.com` URLs). If you do not have live web/image results in this turn, say so plainly.\n"
                 "- Apply remembered preferences silently without announcing that you remember them."
             ),
         ]

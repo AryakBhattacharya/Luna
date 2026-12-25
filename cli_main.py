@@ -59,8 +59,9 @@ def _run_cli_loop():
 
     while True:
 
-        print("Listening for 'Luna'...")
-        wake.listen_for_wake()
+        print("Listening for wake word...")
+        if not wake.listen_for_wake():
+            continue
 
         print("Wake word detected.")
 

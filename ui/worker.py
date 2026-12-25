@@ -87,11 +87,12 @@ class VoiceWorker(QThread, _AgentWorkerMixin):
     approval_requested = pyqtSignal(str, dict, int, str)
     finished = pyqtSignal(object, object)
 
-    def __init__(self, controller, attachment_path=None):
+    def __init__(self, controller, attachment_path=None, initial_audio=None):
         super().__init__()
         self._init_agent_controls()
         self.controller = controller
         self.attachment_path = attachment_path
+        self.initial_audio = initial_audio
 
     def run(self):
         text, response = self.controller.process_voice(
@@ -106,6 +107,7 @@ class VoiceWorker(QThread, _AgentWorkerMixin):
             on_step=self.step_updated.emit,
             approval_callback=self._request_approval,
             cancel_check=self.is_cancelled,
+            initial_audio=self.initial_audio,
         )
         self.finished.emit(text, response)
 
@@ -120,35 +122,52 @@ class GoogleAuthWorker(QThread):
 
 
 class WakeWordWorker(QThread):
-    wake_detected = pyqtSignal()
+    wake_detected = pyqtSignal(object)
+    state_changed = pyqtSignal(str)
 
-    def __init__(self, start_paused: bool = True):
+    def __init__(self, start_paused: bool = False):
         super().__init__()
-        self._listener = None
+        self._engine = None
         self._start_paused = start_paused
 
     def run(self):
-        from audio.wake_word import WakeWordListener
-        self._listener = WakeWordListener(start_paused=self._start_paused)
+        from audio.wake_word import WakeWordEngine
+        self._engine = WakeWordEngine(
+            start_paused=self._start_paused,
+            on_state_change=lambda _old, new, _reason: self.state_changed.emit(new.value),
+        )
+        self._engine.initialize()
         while not self.isInterruptionRequested():
-            detected = self._listener.listen_for_wake()
-            if detected and not self.isInterruptionRequested():
-                self.wake_detected.emit()
+            event = self._engine.listen_for_wake()
+            if event is not None and not self.isInterruptionRequested():
+                self.wake_detected.emit(event)
+
+    def reload_config(self, cfg):
+        if self._engine is not None:
+            self._engine.reload_config(cfg)
+
+    def notify_response_playback(self):
+        if self._engine is not None:
+            self._engine.notify_response_playback()
+
+    def notify_voice_session_ended(self):
+        if self._engine is not None:
+            self._engine.notify_voice_session_ended()
 
     def pause(self):
         self._start_paused = True
-        if self._listener is not None:
-            self._listener.pause()
+        if self._engine is not None:
+            self._engine.pause()
 
     def resume(self):
         self._start_paused = False
-        if self._listener is not None:
-            self._listener.resume()
+        if self._engine is not None:
+            self._engine.resume()
 
     def stop(self):
         self.requestInterruption()
-        if self._listener is not None:
-            self._listener.stop()
+        if self._engine is not None:
+            self._engine.stop()
 
 
 class ProactiveReminderWorker(QThread):

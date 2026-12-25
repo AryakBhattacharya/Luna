@@ -136,7 +136,7 @@
         "streaming_latency": "medium_high"
       },
       "prosody_config": {},
-      "is_default": false
+      "is_default": true
     },
     {
       "id": "pyttsx3_local",
@@ -205,7 +205,7 @@
         "streaming_latency": "very_low"
       },
       "prosody_config": {},
-      "is_default": true
+      "is_default": false
     },
     {
       "id": "kokoro_sarah",

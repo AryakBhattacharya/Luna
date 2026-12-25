@@ -6,9 +6,11 @@ from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QComboBox,
     QDialogButtonBox, QLabel, QTabWidget, QWidget, QPushButton,
     QLineEdit, QTextEdit, QListWidget, QListWidgetItem, QGroupBox,
-    QScrollArea
+    QScrollArea, QCheckBox, QDoubleSpinBox, QMessageBox
 )
 import sounddevice as sd
+
+from audio.wake_word_config import STATUS_READY, load_wake_word_config
 
 from services.google_auth import get_auth_status, sign_out, sync_google_profile_to_memory
 from services.media_auth import (
@@ -121,7 +123,89 @@ class SettingsDialog(QDialog):
             except Exception:
                 pass
         form.addRow(QLabel("Conversation Model:"), self.model_combo)
-        self.tabs.addTab(voice_tab, "General & Voice")
+
+        # ---- Wake Word Detection & Multi-Alias Controls ----
+        self._wake_cfg = load_wake_word_config()
+        ww_group = QGroupBox("Wake Word Detection")
+        ww_form = QFormLayout(ww_group)
+
+        self.ww_enabled_chk = QCheckBox("Enable always-on wake-word detection")
+        self.ww_enabled_chk.setChecked(self._wake_cfg.enabled)
+        ww_form.addRow(self.ww_enabled_chk)
+
+        self.ww_autostart_chk = QCheckBox("Start wake-word listening automatically on launch")
+        self.ww_autostart_chk.setChecked(self._wake_cfg.auto_start)
+        ww_form.addRow(self.ww_autostart_chk)
+
+        self.ww_engine_combo = QComboBox()
+        self.ww_engine_combo.addItem("sherpa-onnx (Plug & Play, Offline)", "sherpa_onnx")
+        self.ww_engine_combo.addItem("openWakeWord (Custom ONNX Models)", "openwakeword")
+        eng_idx = self.ww_engine_combo.findData(self._wake_cfg.engine)
+        if eng_idx >= 0:
+            self.ww_engine_combo.setCurrentIndex(eng_idx)
+        self.ww_engine_combo.currentIndexChanged.connect(self._on_ww_engine_changed)
+        ww_form.addRow(QLabel("Wake Word Engine:"), self.ww_engine_combo)
+
+        self.ww_primary_combo = QComboBox()
+        for a in self._wake_cfg.aliases:
+            self.ww_primary_combo.addItem(a.phrase, a.phrase)
+        p_idx = self.ww_primary_combo.findData(self._wake_cfg.primary_phrase)
+        if p_idx >= 0:
+            self.ww_primary_combo.setCurrentIndex(p_idx)
+        ww_form.addRow(QLabel("Primary Wake Phrase:"), self.ww_primary_combo)
+
+        self.ww_sensitivity_spin = QDoubleSpinBox()
+        self.ww_sensitivity_spin.setRange(0.10, 0.95)
+        self.ww_sensitivity_spin.setSingleStep(0.05)
+        self.ww_sensitivity_spin.setDecimals(2)
+        self.ww_sensitivity_spin.setValue(float(self._wake_cfg.initial_threshold))
+        ww_form.addRow(QLabel("Detection Threshold:"), self.ww_sensitivity_spin)
+
+        self.ww_verify_chk = QCheckBox("Enable Stage 2 secondary verification")
+        self.ww_verify_chk.setChecked(self._wake_cfg.verification_enabled)
+        ww_form.addRow(self.ww_verify_chk)
+
+        self.ww_cooldown_spin = QDoubleSpinBox()
+        self.ww_cooldown_spin.setRange(0.2, 10.0)
+        self.ww_cooldown_spin.setSingleStep(0.5)
+        self.ww_cooldown_spin.setDecimals(1)
+        self.ww_cooldown_spin.setValue(float(self._wake_cfg.cooldown_sec))
+        ww_form.addRow(QLabel("Cooldown (seconds):"), self.ww_cooldown_spin)
+
+        alias_group = QGroupBox("Wake Word Aliases")
+        alias_layout = QVBoxLayout(alias_group)
+        self.ww_alias_list = QListWidget()
+        self.ww_alias_list.setMinimumHeight(130)
+        self._populate_alias_list()
+        alias_layout.addWidget(self.ww_alias_list)
+
+        add_row = QHBoxLayout()
+        self.ww_custom_input = QLineEdit()
+        self.ww_custom_input.setPlaceholderText("Add custom wake phrase...")
+        self.ww_add_btn = QPushButton("Add")
+        self.ww_add_btn.clicked.connect(self._add_custom_alias)
+        self.ww_remove_btn = QPushButton("Remove")
+        self.ww_remove_btn.clicked.connect(self._remove_selected_alias)
+        add_row.addWidget(self.ww_custom_input, 1)
+        add_row.addWidget(self.ww_add_btn)
+        add_row.addWidget(self.ww_remove_btn)
+        self.ww_test_btn = QPushButton("Test Phrase")
+        self.ww_test_btn.setToolTip("Record 2.5s from the selected microphone and test the selected phrase")
+        self.ww_test_btn.clicked.connect(self._test_selected_phrase)
+        add_row.addWidget(self.ww_test_btn)
+        alias_layout.addLayout(add_row)
+        self.ww_status_label = QLabel("")
+        alias_layout.addWidget(self.ww_status_label)
+
+        voice_scroll = QScrollArea()
+        voice_scroll.setWidgetResizable(True)
+        voice_container = QWidget()
+        vc_layout = QVBoxLayout(voice_container)
+        vc_layout.addWidget(voice_tab)
+        vc_layout.addWidget(ww_group)
+        vc_layout.addWidget(alias_group)
+        voice_scroll.setWidget(voice_container)
+        self.tabs.addTab(voice_scroll, "General & Voice")
 
         # ---- Tab 2: Google Account ----
         google_tab = QWidget()
@@ -423,10 +507,113 @@ class SettingsDialog(QDialog):
             tts = TextToSpeech(profile_manager=self._voice_mgr)
             tts.audition_profile(pid)
 
+    def _on_ww_engine_changed(self):
+        self._wake_cfg.engine = self.ww_engine_combo.currentData() or "sherpa_onnx"
+        self._populate_alias_list()
+
+    def _populate_alias_list(self):
+        self.ww_alias_list.clear()
+        engine = self._wake_cfg.engine
+        mdir = self._wake_cfg.sherpa_model_dir
+        for alias in self._wake_cfg.aliases:
+            status = alias.status_label(engine=engine, sherpa_model_dir=mdir)
+            warn = " [1-word: higher FA risk]" if alias.is_single_word() else ""
+            item = QListWidgetItem(f"{alias.phrase}  [{alias.source}]{warn} — {status}")
+            item.setData(Qt.ItemDataRole.UserRole, alias.phrase)
+            if status == STATUS_READY:
+                item.setToolTip(
+                    "Ready for offline detection."
+                    + (" Note: 1-word phrases are more prone to false activations." if alias.is_single_word() else "")
+                )
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(
+                    Qt.CheckState.Checked if alias.enabled else Qt.CheckState.Unchecked
+                )
+            else:
+                item.setToolTip(f"Status: {status}")
+                item.setFlags((item.flags() | Qt.ItemFlag.ItemIsUserCheckable) & ~Qt.ItemFlag.ItemIsEnabled)
+                item.setCheckState(Qt.CheckState.Unchecked)
+            self.ww_alias_list.addItem(item)
+
+    def _test_selected_phrase(self):
+        item = self.ww_alias_list.currentItem()
+        phrase = item.data(Qt.ItemDataRole.UserRole) if item else (
+            self.ww_primary_combo.currentData() or "Hey Luna"
+        )
+        if self._wake_cfg.engine != "sherpa_onnx":
+            QMessageBox.information(self, "Test Phrase", "Live phrase testing is supported for the sherpa-onnx engine.")
+            return
+        self.ww_status_label.setText(f"Testing '{phrase}' — speak now (2.5s)...")
+        from PyQt6.QtWidgets import QApplication
+        QApplication.processEvents()
+        try:
+            from audio.audio_capture import MIC_OWNERSHIP, resample_to_16k_mono, resolve_input_device
+            from audio.wake_word import SherpaOnnxKWS
+
+            dev = self.mic_combo.currentData()
+            with MIC_OWNERSHIP.hold("settings_test", timeout=2.0) as acquired:
+                if not acquired:
+                    self.ww_status_label.setText("Error: Microphone busy.")
+                    return
+                dev_idx, sr, ch = resolve_input_device(dev)
+                rec = sd.rec(int(round(2.5 * sr)), samplerate=sr, channels=ch, dtype="float32", device=dev_idx)
+                sd.wait()
+            audio_16k = resample_to_16k_mono(rec, sr)
+            kws = SherpaOnnxKWS(model_dir=self._wake_cfg.sherpa_model_dir)
+            hit = kws.test_audio_clip(phrase, audio_16k, sensitivity=float(self.ww_sensitivity_spin.value()))
+            self.ww_status_label.setText(
+                f"Testing '{phrase}': {'Detected!' if hit else 'Not detected — try speaking clearly or lowering threshold.'}"
+            )
+        except Exception as exc:
+            self.ww_status_label.setText(f"Error testing '{phrase}': {exc}")
+
+    def _add_custom_alias(self):
+        phrase = self.ww_custom_input.text().strip()
+        if not phrase:
+            return
+        ok, _ = self._wake_cfg.add_alias(phrase, enabled=True, source="custom")
+        if ok:
+            self.ww_custom_input.clear()
+            self._populate_alias_list()
+            if self.ww_primary_combo.findData(phrase) < 0:
+                self.ww_primary_combo.addItem(phrase, phrase)
+
+    def _remove_selected_alias(self):
+        item = self.ww_alias_list.currentItem()
+        if item is None:
+            return
+        phrase = item.data(Qt.ItemDataRole.UserRole)
+        if self._wake_cfg.remove_alias(phrase):
+            self._populate_alias_list()
+            idx = self.ww_primary_combo.findData(phrase)
+            if idx >= 0:
+                self.ww_primary_combo.removeItem(idx)
+
+    def _sync_wake_word_config(self):
+        self._wake_cfg.enabled = self.ww_enabled_chk.isChecked()
+        self._wake_cfg.auto_start = self.ww_autostart_chk.isChecked()
+        self._wake_cfg.engine = self.ww_engine_combo.currentData() or "sherpa_onnx"
+        self._wake_cfg.initial_threshold = float(self.ww_sensitivity_spin.value())
+        self._wake_cfg.verification_enabled = self.ww_verify_chk.isChecked()
+        self._wake_cfg.cooldown_sec = float(self.ww_cooldown_spin.value())
+        self._wake_cfg.mic_device = self.mic_combo.currentData()
+        primary = self.ww_primary_combo.currentData() or self.ww_primary_combo.currentText()
+        if primary:
+            self._wake_cfg.set_primary_phrase(primary)
+        for i in range(self.ww_alias_list.count()):
+            it = self.ww_alias_list.item(i)
+            phrase = it.data(Qt.ItemDataRole.UserRole)
+            alias = self._wake_cfg.get_alias(phrase)
+            if alias is not None:
+                alias.enabled = (it.checkState() == Qt.CheckState.Checked)
+                alias.sensitivity = self._wake_cfg.initial_threshold
+        return self._wake_cfg
+
     def get_values(self) -> dict:
         return {
             "voice_choice": self.voice_combo.currentData(),
             "device": self.mic_combo.currentData(),
             "conversation_model": self.model_combo.currentText(),
             "stt_language": self.stt_lang_combo.currentData() or "en",
+            "wake_word_config": self._sync_wake_word_config(),
         }

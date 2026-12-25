@@ -8,6 +8,8 @@ import numpy as np
 import sounddevice as sd
 from faster_whisper import WhisperModel
 
+from audio.audio_capture import MIC_OWNERSHIP
+
 _UNFINISHED_TAIL_RE = re.compile(
     r"(?:\b(and|but|so|because|or|if|when|wait|uh|um|like|that|to)\s*$|\.\.\.$|—$)",
     re.IGNORECASE,
@@ -135,6 +137,7 @@ class SpeechToText:
         on_partial: Optional[Callable[[str], None]] = None,
         on_audio_frame: Optional[Callable[[np.ndarray, int], None]] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
+        initial_audio: Optional[np.ndarray] = None,
     ) -> str:
         """
         Listen for a single utterance using Silero VAD with pre-roll buffering,
@@ -165,6 +168,30 @@ class SpeechToText:
         last_partial_time = time.monotonic()
         last_partial_text = ""
         vad_state = None
+
+        # Seed with buffered pre/post-wake audio so command start is not lost
+        if initial_audio is not None and len(initial_audio) > 0:
+            buf = np.asarray(initial_audio, dtype=np.float32).reshape(-1)
+            for pos in range(0, len(buf) - block_samples + 1, block_samples):
+                blk = buf[pos : pos + block_samples].copy()
+                is_sp, vad_state = self._is_speech_frame(blk, vad_state)
+                if is_sp:
+                    consecutive_speech += 1
+                    if not speech_started and consecutive_speech >= 2:
+                        speech_started = True
+                        chunks.extend(list(pre_roll))
+                    if speech_started:
+                        chunks.append(blk)
+                    else:
+                        pre_roll.append(blk)
+                elif speech_started:
+                    chunks.append(blk)
+                else:
+                    pre_roll.append(blk)
+
+        if not MIC_OWNERSHIP.acquire("stt_listen", timeout=2.5):
+            print("Microphone ownership busy; cannot start STT.listen.")
+            return ""
 
         print("Listening...")
         try:
@@ -226,6 +253,8 @@ class SpeechToText:
         except Exception as e:
             print(f"Microphone error in STT.listen: {e}")
             return ""
+        finally:
+            MIC_OWNERSHIP.release("stt_listen")
 
         if not chunks or not speech_started:
             return ""
@@ -258,6 +287,8 @@ class SpeechToText:
             block_samples = 512
             hits = 0
             vad_state = None
+            if not MIC_OWNERSHIP.acquire("barge_in", timeout=1.5):
+                return
             try:
                 with sd.InputStream(
                     samplerate=fs,
@@ -288,6 +319,8 @@ class SpeechToText:
                             hits = 0
             except Exception as e:
                 print(f"Barge-in monitor stopped: {e}")
+            finally:
+                MIC_OWNERSHIP.release("barge_in")
 
         t = threading.Thread(target=_monitor, daemon=True)
         t.start()

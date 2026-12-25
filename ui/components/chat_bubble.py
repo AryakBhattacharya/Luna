@@ -213,6 +213,7 @@ class ChatBubble(QWidget):
             has_code = any(kind == "code" for kind, _, _ in blocks)
             if not has_code:
                 self.label.setTextFormat(Qt.TextFormat.MarkdownText)
+                self.label.setOpenExternalLinks(True)
                 self.label.setStyleSheet(
                     "background-color: #111421; color: #F4F3FA; border: 1px solid #30344A; "
                     "padding: 10px 14px; border-radius: 12px;"

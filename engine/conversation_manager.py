@@ -1,6 +1,7 @@
 import json
 import re
 import threading
+import time
 from datetime import datetime
 
 from services.llm_client import LLMClient
@@ -15,6 +16,7 @@ from engine.cognitive_engine import (
 from engine.context_filter import ContextRelevanceFilter
 from engine.dynamic_state import DynamicStateManager
 from engine.evolution_engine import EvolutionEngine
+from engine.intent_router import IntentDecision, IntentRouter
 from engine.pattern_interpreter import PatternInterpreter
 from engine.proactivity_manager import CompanionProactivityManager
 from engine.profile_extractor import extract_profile_facts
@@ -77,6 +79,9 @@ class ConversationManager:
 
         self.last_event = None
         self.last_response = None
+        self.last_intent = None
+        self.last_used_tools = ()
+        self.last_metrics = {}
 
     def set_active_workspace(self, path: str):
         ws = (path or "").strip()
@@ -103,6 +108,8 @@ class ConversationManager:
             "" if self.incognito else self.memory_store.create_session("New Chat", workspace_path=ws)
         )
         self.history = []
+        self.last_intent = None
+        self.last_used_tools = ()
         self.dynamic_state_manager.reset_session_transient()
         if not self.incognito:
             threading.Thread(
@@ -115,6 +122,8 @@ class ConversationManager:
     def load_session(self, session_id: str) -> list:
         self.current_session_id = session_id
         self.history = self.memory_store.get_session_messages(session_id, limit=50)
+        self.last_intent = None
+        self.last_used_tools = ()
         ws = self.memory_store.get_session_workspace(session_id)
         self.active_workspace = ws
         set_tool_workspace(ws)
@@ -259,7 +268,42 @@ class ConversationManager:
         self._schedule_profile_extraction(user_input, response_text)
         if interaction_type == "conversation":
             self._schedule_reflection(user_input, response_text, on_reflection=on_reflection)
+        self._maybe_generate_smart_title(user_input, response_text)
         self._maybe_summarize_session()
+
+    def _maybe_generate_smart_title(self, user_input: str, response_text: str):
+        """Asynchronously summarize the 1st prompt into a crisp 2-5 word chat title."""
+        if self.incognito or not self.current_session_id or len(self.history) != 2:
+            return
+        sid = self.current_session_id
+        prompt_snip = (user_input or "").strip()[:300]
+        reply_snip = (response_text or "").strip()[:200]
+        if not prompt_snip or prompt_snip.startswith("[Attached:"):
+            return
+
+        def _run():
+            try:
+                msgs = [
+                    {
+                        "role": "system",
+                        "content": (
+                            "Summarize the user's opening prompt into a concise 2-5 word chat title in Title Case "
+                            "(like ChatGPT or Antigravity, e.g. 'Vanessa Kirby Malice Look', 'Luna Wake-Word Fixes', "
+                            "'Python Async Debugging'). Output ONLY the title with no quotes or trailing punctuation."
+                        ),
+                    },
+                    {"role": "user", "content": f"Prompt: {prompt_snip}\nReply: {reply_snip}"},
+                ]
+                title = self.llm.generate_response(msgs, user_input="title", role="factual")
+                if not title or "LLM unavailable" in title:
+                    return
+                clean = " ".join(title.strip().strip("\"'`.,:;!?").split())
+                if 2 <= len(clean) <= 56:
+                    self.memory_store.update_session_title(sid, clean)
+            except Exception:
+                pass
+
+        threading.Thread(target=_run, daemon=True).start()
 
     def _build_tool_router_prompt(self) -> str:
         now_str = datetime.now().astimezone().isoformat()
@@ -309,23 +353,51 @@ class ConversationManager:
                 "content": (
                     f"User request: {user_input}\n\n"
                     f"Tool execution log:\n{obs_lines}\n\n"
-                    "Extract and present the main information cleanly and accurately in Luna's voice. "
+                    "Extract and present the main information cleanly and accurately in Luna's voice, like Perplexity/Google Search. "
                     "Always include exact dates, numbers, percentages, and scores present in the tool output rather than vague descriptions. "
-                    "Use clean formatting (concise paragraphs or bullet points where helpful), avoid forced analogies or personal references, "
-                    "and do not add unnecessary follow-up questions. "
-                    "If the tool output includes relevant `Images:` URLs and pictures are helpful for the query, "
-                    "include up to 2 of them on separate lines as `![Image](url)` (never include image URLs in voice-only speech). "
-                    "Mention any errors, denials, or required Google sign-in if relevant."
+                    "Use clean formatting (concise paragraphs or bullet points) and include clickable `[Title](url)` source links when URLs are in the tool output. "
+                    "You CAN display images directly in this chat UI: whenever the tool output includes `Images:` URLs and pictures are helpful or requested, "
+                    "include up to 3 of them on separate lines as `![Image](url)` (never say you cannot display images when `Images:` URLs are provided; never include image URLs in voice-only speech). "
+                    "Avoid forced analogies or personal references, do not add unnecessary follow-up questions, "
+                    "and mention any errors, denials, or required Google sign-in if relevant."
                 ),
             },
         ]
-        use_factual = any(s.tool_name in ("web_search", "web_fetch", "daily_briefing") for s in steps)
         return self.llm.generate_response(
             messages,
             user_input=user_input,
             tool_mode=False,
-            role="factual" if use_factual else None,
+            role=None,
         )
+
+    def _finalize_metrics(
+        self,
+        decision: IntentDecision,
+        routing_latency_ms: float,
+        used_tools: bool,
+    ) -> dict:
+        llm_metrics = (
+            self.llm.get_turn_metrics()
+            if hasattr(self.llm, "get_turn_metrics")
+            else {}
+        )
+        ext_calls = int(llm_metrics.get("external_llm_calls", 0))
+        loc_calls = int(llm_metrics.get("local_llm_calls", 0))
+        metrics = {
+            "intent": decision.intent,
+            "requires_tool": decision.requires_tool,
+            "used_tools": used_tools,
+            "classification_latency_ms": round(decision.classification_latency_ms, 3),
+            "routing_latency_ms": round(routing_latency_ms, 3),
+            "model_init_time_ms": round(float(llm_metrics.get("model_init_time_ms", 0.0)), 3),
+            "ttft_ms": round(float(llm_metrics.get("ttft_ms", 0.0)), 3),
+            "generation_time_ms": round(float(llm_metrics.get("generation_time_ms", 0.0)), 3),
+            "external_llm_calls": ext_calls,
+            "local_llm_calls": loc_calls,
+            "total_llm_calls": ext_calls + loc_calls,
+        }
+        self.last_metrics = metrics
+        return metrics
 
     # =========================================
     # PUBLIC ENTRY POINT
@@ -341,59 +413,68 @@ class ConversationManager:
         on_reflection=None,
     ):
         self.proactivity_manager.note_user_activity()
-        router_prompt = self._build_tool_router_prompt()
-        agent_result = self.agent_loop.run(
-            user_input=user_input,
-            system_prompt=router_prompt,
+        if hasattr(self.llm, "reset_turn_metrics"):
+            self.llm.reset_turn_metrics()
+
+        route_t0 = time.perf_counter()
+        decision = IntentRouter.classify(
+            user_input,
             history=self.history,
-            on_step=on_step,
-            approval_callback=approval_callback,
-            cancel_check=cancel_check,
+            last_intent=self.last_intent,
+            last_used_tools=self.last_used_tools,
         )
 
-        if agent_result.cancelled:
-            self.last_response = agent_result.response_text
-            return agent_result.response_text
-
-        if agent_result.used_tools:
-            if on_step:
-                on_step("Summarizing results...")
-            response_text = self._summarize_agent_result(user_input, agent_result)
-            self._persist_turn(
-                user_input, response_text, "tool_execution", agent_result=agent_result
+        used_tools = False
+        if decision.requires_tool:
+            router_prompt = self._build_tool_router_prompt()
+            agent_result = self.agent_loop.run(
+                user_input=user_input,
+                system_prompt=router_prompt,
+                history=self.history,
+                on_step=on_step,
+                approval_callback=approval_callback,
+                cancel_check=cancel_check,
             )
+            routing_ms = (time.perf_counter() - route_t0) * 1000.0
+
+            if agent_result.cancelled:
+                self._finalize_metrics(decision, routing_ms, used_tools=bool(agent_result.used_tools))
+                self.last_response = agent_result.response_text
+                return agent_result.response_text
+
+            if agent_result.used_tools:
+                used_tools = True
+                if on_step:
+                    on_step("Summarizing results...")
+                response_text = self._summarize_agent_result(user_input, agent_result)
+                self._persist_turn(
+                    user_input, response_text, "tool_execution", agent_result=agent_result
+                )
+                self.last_used_tools = tuple(s.tool_name for s in agent_result.steps)
+            else:
+                response_text = self._handle_conversation_mode(
+                    user_input,
+                    interrupted_speech=interrupted_speech,
+                    on_reflection=on_reflection,
+                )
+                self.last_used_tools = ()
         else:
+            routing_ms = (time.perf_counter() - route_t0) * 1000.0
             response_text = self._handle_conversation_mode(
                 user_input,
                 interrupted_speech=interrupted_speech,
                 on_reflection=on_reflection,
             )
+            self.last_used_tools = ()
 
+        self.last_intent = decision.intent
+        self._finalize_metrics(decision, routing_ms, used_tools=used_tools)
         self.last_response = response_text
         return response_text
 
-    _TOOL_HINT_RE = re.compile(
-        r"\b(open|launch|close|timer|alarm|remind|search|google|weather|news|email|gmail|mail|"
-        r"calendar|event|meeting|drive|task|todo|file|folder|directory|read|write|edit|delete|"
-        r"run|execute|command|powershell|terminal|download|play|pause|resume|next|previous|skip|"
-        r"volume|mute|brightness|screenshot|screen|remember|note|shutdown|restart|sleep|lock|"
-        r"clipboard|url|http|https)\b",
-        re.IGNORECASE,
-    )
-
-    _FACTUAL_OR_LIVE_RE = re.compile(
-        r"\b(latest|current|currently|today|yesterday|recent|recently|price|stock|score|winner|won|"
-        r"release|released|version|who is|who's|who was|what is|what's|when did|when was|where is|"
-        r"how tall|how old|how many|how much|height|age|population|net worth|capital|born)\b",
-        re.IGNORECASE,
-    )
-
     @classmethod
     def _needs_tool_router(cls, user_input: str) -> bool:
-        text = (user_input or "").strip()
-        if not text:
-            return False
-        return bool(cls._TOOL_HINT_RE.search(text) or cls._FACTUAL_OR_LIVE_RE.search(text))
+        return IntentRouter.classify(user_input).requires_tool
 
     def handle_user_input_stream(
         self,
@@ -409,11 +490,22 @@ class ConversationManager:
     ):
         """
         Streaming variant of handle_user_input(): runs AgentLoop only when
-        tool-related intent is detected, or streams conversation tokens directly
-        via Surface -> Deep -> Reflection for low-latency emotion-aware TTS.
+        IntentRouter determines an external capability is needed, or streams
+        conversation tokens directly via Surface -> Deep -> Reflection.
         """
         self.proactivity_manager.note_user_activity()
-        if self._needs_tool_router(user_input):
+        if hasattr(self.llm, "reset_turn_metrics"):
+            self.llm.reset_turn_metrics()
+
+        route_t0 = time.perf_counter()
+        decision = IntentRouter.classify(
+            user_input,
+            history=self.history,
+            last_intent=self.last_intent,
+            last_used_tools=self.last_used_tools,
+        )
+
+        if decision.requires_tool:
             router_prompt = self._build_tool_router_prompt()
             agent_result = self.agent_loop.run(
                 user_input=user_input,
@@ -423,8 +515,10 @@ class ConversationManager:
                 approval_callback=approval_callback,
                 cancel_check=cancel_check,
             )
+            routing_ms = (time.perf_counter() - route_t0) * 1000.0
 
             if agent_result.cancelled:
+                self._finalize_metrics(decision, routing_ms, used_tools=bool(agent_result.used_tools))
                 self.last_response = agent_result.response_text
                 return agent_result.response_text
 
@@ -442,8 +536,13 @@ class ConversationManager:
                 self._persist_turn(
                     user_input, response_text, "tool_execution", agent_result=agent_result
                 )
+                self.last_intent = decision.intent
+                self.last_used_tools = tuple(s.tool_name for s in agent_result.steps)
+                self._finalize_metrics(decision, routing_ms, used_tools=True)
                 self.last_response = response_text
                 return response_text
+        else:
+            routing_ms = (time.perf_counter() - route_t0) * 1000.0
 
         # Tier 1: Surface reflex check
         surface = self.surface_layer.evaluate(
@@ -506,6 +605,9 @@ class ConversationManager:
         self._persist_turn(
             user_input, response_text, "conversation", on_reflection=on_reflection
         )
+        self.last_intent = decision.intent
+        self.last_used_tools = ()
+        self._finalize_metrics(decision, routing_ms, used_tools=False)
         self.last_response = response_text
         return response_text
 

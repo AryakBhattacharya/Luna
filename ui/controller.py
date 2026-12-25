@@ -31,13 +31,15 @@ class UIController:
         with self._voice_lock:
             if self._stt is None:
                 from audio.stt import SpeechToText
+                from audio.wake_word_config import load_wake_word_config
                 lang = "en"
                 try:
                     from PyQt6.QtCore import QSettings
                     lang = QSettings("Luna", "VoiceSettings").value("stt_language", "en", type=str) or "en"
                 except Exception:
                     pass
-                self._stt = SpeechToText(language=lang)
+                mic_dev = load_wake_word_config().mic_device
+                self._stt = SpeechToText(device=mic_dev, language=lang)
             if self._tts is None:
                 from audio.tts import TextToSpeech
                 self._tts = TextToSpeech()
@@ -85,9 +87,15 @@ class UIController:
             use_cloning = (prof.engine == "xtts_v2")
             voice_sample = prof.sample_path or ""
         device = self._stt.device if self._stt is not None else None
+        if device is None:
+            try:
+                from audio.wake_word_config import load_wake_word_config
+                device = load_wake_word_config().mic_device
+            except Exception:
+                pass
         return voice, device, use_cloning, voice_sample
 
-    def apply_settings(self, voice_choice: str, device, conversation_model: str, stt_language: str = None):
+    def apply_settings(self, voice_choice: str, device, conversation_model: str, stt_language: str = None, wake_word_config=None):
         self._ensure_voice()
         if stt_language is not None and hasattr(self._stt, "set_language"):
             self._stt.set_language(stt_language)
@@ -103,6 +111,10 @@ class UIController:
             self._tts.voice = voice_choice.split("edge:", 1)[1]
 
         self._stt.device = device
+        if wake_word_config is not None:
+            from audio.wake_word_config import save_wake_word_config
+            wake_word_config.mic_device = device
+            save_wake_word_config(wake_word_config)
 
         read_cfg_path = get_config_path("config/model_config.json")
         if read_cfg_path.exists():
@@ -181,6 +193,7 @@ class UIController:
         on_step=None,
         approval_callback=None,
         cancel_check=None,
+        initial_audio=None,
     ):
         import threading
 
@@ -192,6 +205,7 @@ class UIController:
             on_partial=on_partial,
             on_audio_frame=self.audio_analyzer.push_chunk,
             cancel_check=cancel_check,
+            initial_audio=initial_audio,
         )
         if not text:
             return None, None

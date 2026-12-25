@@ -1,4 +1,5 @@
 import os
+import re
 from PyQt6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QPlainTextEdit, QPushButton,
     QLabel, QHBoxLayout, QScrollArea, QSystemTrayIcon, QMenu,
@@ -143,9 +144,14 @@ class MainWindow(QWidget):
         self.pill = FloatingPill()
         self.pill.clicked.connect(self.toggle_visibility)
 
-        self.wake_worker = WakeWordWorker(start_paused=True)
+        from audio.wake_word_config import load_wake_word_config
+        self._wake_cfg = load_wake_word_config()
+        start_paused = not (self._wake_cfg.enabled and self._wake_cfg.auto_start)
+        self.wake_worker = WakeWordWorker(start_paused=start_paused)
         self.wake_worker.wake_detected.connect(self.on_wake_detected)
         self.wake_worker.start()
+        if QApplication.instance() is not None:
+            QApplication.instance().aboutToQuit.connect(self.wake_worker.stop)
 
         self.setWindowTitle("Luna")
         self.setWindowIcon(create_luna_icon(64))
@@ -1321,7 +1327,15 @@ class MainWindow(QWidget):
                 vals["device"],
                 vals["conversation_model"],
                 stt_language=vals.get("stt_language"),
+                wake_word_config=vals.get("wake_word_config"),
             )
+            if vals.get("wake_word_config") is not None:
+                self._wake_cfg = vals["wake_word_config"]
+                self.wake_worker.reload_config(self._wake_cfg)
+                if self._wake_cfg.enabled and not self._active_voice_conversation:
+                    self.wake_worker.resume()
+                elif not self._wake_cfg.enabled:
+                    self.wake_worker.pause()
             if hasattr(self, "voice_stage_ws"):
                 self.voice_stage_ws.set_voice_profile_name(
                     self.controller.get_voice_settings()[0].replace("profile:", "")
@@ -1412,14 +1426,19 @@ class MainWindow(QWidget):
         except Exception:
             pass
 
-    def on_wake_detected(self):
-        if not self._in_tray_mode() or self._active_voice_conversation:
+    def on_wake_detected(self, event=None):
+        if self._active_voice_conversation:
             return
+        if self.controller.manager.history or self.chat_layout.count() > 1:
+            self.start_new_chat()
         self._active_voice_conversation = True
         self._silence_streak = 0
-        self.pill.show_pill("Awake — Listening...", "#A78BFA")
+        alias = getattr(event, "alias", "Luna") if event is not None else "Luna"
+        initial_audio = getattr(event, "audio_buffer", None) if event is not None else None
+        if self._in_tray_mode():
+            self.pill.show_pill(f"Awake ({alias}) — Listening...", "#A78BFA")
         self._play_wake_chime()
-        self.handle_voice()
+        self.handle_voice(initial_audio=initial_audio)
 
     def on_mic_clicked(self):
         if self._active_voice_conversation:
@@ -1670,7 +1689,7 @@ class MainWindow(QWidget):
     # ------------------------
     # VOICE INPUT (THREADING)
     # ------------------------
-    def handle_voice(self):
+    def handle_voice(self, initial_audio=None):
         self.wake_worker.pause()
         self._cancelled = False
         self._set_processing(True)
@@ -1687,7 +1706,11 @@ class MainWindow(QWidget):
         self._attached_file = None
         self.attach_label.setText("")
 
-        self.voice_worker = VoiceWorker(self.controller, attachment_path=attachment)
+        self.voice_worker = VoiceWorker(
+            self.controller,
+            attachment_path=attachment,
+            initial_audio=initial_audio,
+        )
         self.voice_worker.user_text_ready.connect(self._on_voice_user_text)
         self.voice_worker.partial_received.connect(self._on_voice_partial)
         self.voice_worker.barge_in_detected.connect(self._on_voice_barge_in)
@@ -1805,6 +1828,7 @@ class MainWindow(QWidget):
 
     def _on_voice_speaking_started(self):
         self._set_status("Speaking")
+        self.wake_worker.notify_response_playback()
         if hasattr(self, "voice_stage_ws"):
             self.voice_stage_ws.set_orb_state(OrbState.SPEAKING, "Speaking")
             self.voice_stage_ws.set_luna_caption("")
@@ -1853,6 +1877,27 @@ class MainWindow(QWidget):
         self.chat_container.adjustSize()
         self.scroll_to_bottom()
 
+    @staticmethod
+    def _is_voice_end_phrase(text: str) -> bool:
+        t = (text or "").strip()
+        if not t:
+            return False
+        return bool(
+            re.search(
+                r"\b(goodbye|good\s+bye|bye(?:\s+now)?|see\s+(?:you|ya)(?:\s+later)?|"
+                r"go\s+to\s+sleep|stop\s+listening|stop\s+talking|that'?s\s+all|"
+                r"i'?m\s+done|we'?re\s+done|end\s+(?:conversation|voice)|exit\s+voice|close\s+voice)\b",
+                t,
+                re.IGNORECASE,
+            )
+            or re.search(
+                r"(?:^|\b(?:okay|ok|alright|please|you\s+can)\s*,?\s*)(?:you\s+can\s+)?stop(?:\s+now)?[.!?]*$",
+                t,
+                re.IGNORECASE,
+            )
+            or re.match(r"^\s*(?:never\s*mind|cancel|be\s+quiet|quiet|shut\s+up)\s*[.!?]*$", t, re.IGNORECASE)
+        )
+
     def on_voice_response(self, text, response):
         self.mic_btn.setEnabled(True)
         if self._cancelled:
@@ -1893,8 +1938,7 @@ class MainWindow(QWidget):
             self.add_message(text, True)
             self.on_response(response)
 
-        lower_text = text.lower()
-        if any(phrase in lower_text for phrase in ("goodbye", "go to sleep", "stop listening", "that's all")):
+        if self._is_voice_end_phrase(text):
             self._end_voice_conversation()
             return
 
@@ -1908,7 +1952,8 @@ class MainWindow(QWidget):
         self._silence_streak = 0
         self._set_processing(False)
         self.pill.hide()
-        if self._in_tray_mode():
+        self.wake_worker.notify_voice_session_ended()
+        if self._in_tray_mode() or getattr(self, "_wake_cfg", None) and self._wake_cfg.enabled:
             self.wake_worker.resume()
         self._set_status("Idle")
         if hasattr(self, "voice_stage_ws") and self.is_voice_mode_active():

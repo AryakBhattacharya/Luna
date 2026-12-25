@@ -17,28 +17,48 @@ def generate_conversation_title(content: str) -> str:
     is_video = any(w in low for w in ("video", "animation", "short film", "clip", "movie"))
 
     cleaned = re.sub(
-        r"^(please\s+)?(can you\s+|could you\s+|help me\s+)?"
-        r"(create|generate|make|draw|render|produce|show me|explain|debug|write|build)\s+"
-        r"(an?\s+|the\s+|my\s+)?",
+        r"^(?:hey|hi|hello|okay|ok|so|well|um|uh|please)\b[,\s]*",
         "",
         raw,
         flags=re.IGNORECASE,
     )
+    cleaned = re.sub(r"^(?:luna)\b[,\s]*", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(
-        r"^(photorealistic|realistic|anime|cinematic|watercolor|3d)\s+"
-        r"(image|picture|photo|photograph|illustration|video|animation)\s+(of|about|for)\s+",
+        r"^(?:can\s+you|could\s+you|would\s+you|will\s+you|help\s+me|tell\s+me|"
+        r"have\s+you\s+seen|do\s+you\s+know|i'?m\s+going\s+to|i\s+want\s+to|i\s+need\s+to)\s+",
         "",
         cleaned,
         flags=re.IGNORECASE,
     )
     cleaned = re.sub(
-        r"^(image|picture|photo|photograph|illustration|video|animation)\s+(of|about|for)\s+",
+        r"^(?:create|generate|make|draw|render|produce|show\s+me|pull\s+up|explain|debug|write|build)\s+"
+        r"(?:an?\s+|the\s+|my\s+|some\s+)?",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
+        r"^(?:photorealistic|realistic|anime|cinematic|watercolor|3d)\s+"
+        r"(?:image|picture|photo|photograph|illustration|video|animation)\s+(?:of|about|for)\s+",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
+        r"^(?:image|picture|photo|photograph|illustration|video|animation)\s+(?:of|about|for)\s+",
         "",
         cleaned,
         flags=re.IGNORECASE,
     )
     cleaned = cleaned.strip(" .,!?:;\"'")
-    words = [w for w in cleaned.split() if w.lower() not in ("a", "an", "the")][:4]
+    _title_stop = {
+        "a", "an", "the", "of", "in", "on", "at", "to", "for", "about", "with",
+        "from", "by", "and", "or", "is", "are", "was", "were", "me", "my",
+        "you", "your", "this", "that", "what", "whats", "what's", "how",
+    }
+    words = [w for w in cleaned.split() if w.lower() not in _title_stop][:5]
+    if not words:
+        words = [w for w in cleaned.split()][:4]
     subject = " ".join(words).title() if words else raw[:32]
 
     if is_image and "image" not in subject.lower():
