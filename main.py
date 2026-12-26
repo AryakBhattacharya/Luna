@@ -99,6 +99,11 @@ def main():
     finally:
         instance_mgr.stop()
         ctypes.windll.user32.UnregisterHotKey(None, HotkeyFilter.HOTKEY_ID)
+        try:
+            from audio.tts_worker_client import shutdown_all_tts_workers
+            shutdown_all_tts_workers()
+        except Exception:
+            pass
         stop_magnitude_service()
 
 

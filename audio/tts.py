@@ -20,7 +20,15 @@ from audio.speech_prep import (
     SpeechPrepPipeline,
 )
 from audio.voice_profiles import VoiceProfile, VoiceProfileManager
-from utils.paths import resource_path
+from utils.logger import get_logger
+from utils.paths import is_frozen, resource_path
+
+_log = get_logger("tts")
+
+
+def _use_isolated_tts_worker() -> bool:
+    """Use isolated TTS worker processes in frozen builds or when explicitly enabled."""
+    return is_frozen() or os.environ.get("LUNA_USE_TTS_WORKER", "").strip() == "1"
 
 
 def _compute_edge_prosody(
@@ -109,15 +117,19 @@ class TextToSpeech:
         self._tts_lock = threading.Lock()
 
     def warm(self) -> None:
-        """Pre-load the active local TTS model (e.g. Kokoro ONNX) in background."""
+        """Pre-load the active local TTS model (e.g. Kokoro ONNX or XTTS) in background."""
         try:
+            if _use_isolated_tts_worker() and self.active_profile.engine in ("kokoro_onnx", "xtts_v2"):
+                from audio.tts_worker_client import get_tts_worker
+                get_tts_worker(self.active_profile.engine).warm()
+                return
             if self.active_profile.engine == "kokoro_onnx":
                 m, v = self._find_kokoro_files()
                 if m and v and self._kokoro is None:
                     from kokoro_onnx import Kokoro
                     self._kokoro = Kokoro(m, v)
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.warning("TTS warm failed (%s): %s", self.active_profile.engine, exc)
 
     @staticmethod
     def _resolve_sample(sample_path: str) -> Optional[str]:
@@ -226,6 +238,24 @@ class TextToSpeech:
             return base
 
     def _try_kokoro(self, seg: PreparedSpeechSegment):
+        if _use_isolated_tts_worker():
+            try:
+                from audio.tts_worker_client import get_tts_worker
+                voice_name = self.active_profile.voice_id or "af_heart"
+                lang = self.active_profile.language or "en-us"
+                intensity = float(self.active_profile.settings.get("intensity", self.expressive_intensity))
+                return get_tts_worker("kokoro_onnx").synthesize(
+                    text=seg.text,
+                    voice_id=voice_name,
+                    language=lang,
+                    speed=seg.speed_factor,
+                    emotion=seg.emotion,
+                    intensity=intensity,
+                )
+            except Exception as e:
+                _log.warning("Kokoro worker error (%s), falling back.", e)
+                return None
+
         model_path, voices_path = self._find_kokoro_files()
         if not model_path or not voices_path:
             return None
@@ -464,7 +494,23 @@ class TextToSpeech:
                 return self._try_edge_tts(seg, filename)
 
             if engine_name == "xtts_v2" or self.use_voice_cloning:
-                if self._try_xtts(seg, wav_file):
+                if _use_isolated_tts_worker():
+                    sample = self.voice_sample or self._resolve_sample(self.active_profile.sample_path)
+                    if sample:
+                        try:
+                            from audio.tts_worker_client import get_tts_worker
+                            return get_tts_worker("xtts_v2").synthesize(
+                                text=seg.text,
+                                voice_id=self.active_profile.voice_id or "",
+                                language=self.active_profile.language or "en",
+                                speed=seg.speed_factor,
+                                emotion=seg.emotion,
+                                intensity=float(self.active_profile.settings.get("intensity", self.expressive_intensity)),
+                                sample_path=os.path.abspath(sample),
+                            )
+                        except Exception as e:
+                            _log.warning("XTTS worker error (%s), falling back.", e)
+                elif self._try_xtts(seg, wav_file):
                     audio, sample_rate = sf.read(wav_file, dtype="float32")
                     return audio, sample_rate
                 return self._try_edge_tts(seg, filename)
