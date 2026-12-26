@@ -250,7 +250,7 @@ class TTSWorkerClient:
     def ping(self, timeout: float = 5.0) -> dict[str, Any]:
         return self._call_with_restart({"cmd": "ping"}, timeout=timeout)
 
-    def warm(self, timeout: float = 120.0) -> dict[str, Any]:
+    def warm(self, timeout: float = 300.0) -> dict[str, Any]:
         return self._call_with_restart({"cmd": "warm"}, timeout=timeout)
 
     def synthesize(

@@ -64,6 +64,10 @@ def get_kokoro_dir() -> Path:
         p = Path(env_dir)
         p.mkdir(parents=True, exist_ok=True)
         return p
+    # Reuse developer's existing F:\Luna Models\Kokoro if present to avoid duplication
+    legacy_f = Path(r"F:\Luna Models\Kokoro")
+    if (legacy_f / "kokoro-v1.0.onnx").is_file() and (legacy_f / "voices-v1.0.bin").is_file():
+        return legacy_f
     p = get_models_root() / "kokoro"
     p.mkdir(parents=True, exist_ok=True)
     return p
@@ -180,6 +184,70 @@ def download_file_atomic(
                 time.sleep(1.5 * attempt)
 
     raise RuntimeError(f"Failed to download {dest.name} after {max_retries} attempts: {last_err}")
+
+
+def resolve_existing_xtts_dir() -> Optional[Path]:
+    """Locate an existing valid XTTS v2 model directory without triggering a download."""
+    candidates: list[Path] = []
+    tts_home = os.environ.get("TTS_HOME", "").strip()
+    if tts_home:
+        candidates.append(Path(tts_home) / "tts_models--multilingual--multi-dataset--xtts_v2")
+        candidates.append(Path(tts_home) / "tts" / "tts_models--multilingual--multi-dataset--xtts_v2")
+    local_app = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app:
+        candidates.append(Path(local_app) / "Luna" / "models" / "xtts" / "tts_models--multilingual--multi-dataset--xtts_v2")
+        candidates.append(Path(local_app) / "Luna" / "models" / "xtts" / "tts" / "tts_models--multilingual--multi-dataset--xtts_v2")
+        candidates.append(Path(local_app) / "tts" / "tts_models--multilingual--multi-dataset--xtts_v2")
+    candidates.append(Path.home() / ".local" / "share" / "tts" / "tts_models--multilingual--multi-dataset--xtts_v2")
+
+    # Check Hugging Face Hub cache (used by coqui-tts 0.28.0)
+    hf_home = Path(os.environ.get("HF_HOME", "").strip() or (Path.home() / ".cache" / "huggingface"))
+    hf_snapshots = hf_home / "hub" / "models--tts-hub--XTTS-v2" / "snapshots"
+    if hf_snapshots.is_dir():
+        for snap in sorted(hf_snapshots.iterdir(), reverse=True):
+            if snap.is_dir():
+                candidates.append(snap)
+
+    for d in candidates:
+        if d.is_dir() and (d / "model.pth").is_file() and (d / "config.json").is_file():
+            return d
+    return None
+
+
+def ensure_xtts_model(
+    on_progress: Optional[Callable[[int, int, str], None]] = None,
+) -> Path:
+    """
+    Ensure XTTS v2 model files exist locally, reusing existing caches or
+    downloading into %LOCALAPPDATA%\\Luna\\models\\xtts under a lock.
+    """
+    existing = resolve_existing_xtts_dir()
+    if existing is not None:
+        return existing
+
+    xtts_root = get_xtts_dir()
+    ok_space, free_bytes = check_disk_space(xtts_root, 2 * 1024 * 1024 * 1024)
+    if not ok_space:
+        raise RuntimeError(
+            f"Insufficient disk space in {xtts_root}: need 2.0 GB, have {free_bytes / (1024**3):.1f} GB."
+        )
+
+    lock_file = xtts_root / ".xtts_download.lock"
+    with open(lock_file, "w", encoding="utf-8") as _:
+        # Re-check after acquiring lock
+        existing = resolve_existing_xtts_dir()
+        if existing is not None:
+            return existing
+        if on_progress:
+            on_progress(0, 0, "Downloading XTTS v2 model weights...")
+        os.environ.setdefault("COQUI_TOS_AGREED", "1")
+        os.environ["TTS_HOME"] = str(xtts_root)
+        from TTS.api import TTS
+        TTS("tts_models/multilingual/multi-dataset/xtts_v2", progress_bar=False)
+        resolved = resolve_existing_xtts_dir()
+        if resolved is None:
+            raise RuntimeError("XTTS v2 download finished but model.pth/config.json were not found.")
+        return resolved
 
 
 def ensure_kokoro_models(

@@ -77,11 +77,12 @@ class _KokoroBackend:
         env_dir = os.environ.get("LUNA_KOKORO_DIR", "").strip()
         if env_dir:
             candidates.append(env_dir)
+        # Prefer existing developer collection F:\Luna Models\Kokoro before managed dir
+        if os.path.exists(r"F:\Luna Models\Kokoro"):
+            candidates.append(r"F:\Luna Models\Kokoro")
         local_app = os.environ.get("LOCALAPPDATA", "").strip()
         if local_app:
             candidates.append(os.path.join(local_app, "Luna", "models", "kokoro"))
-        if os.path.exists(r"F:\Luna Models\Kokoro"):
-            candidates.append(r"F:\Luna Models\Kokoro")
         candidates.append(str(Path.home() / "Luna Models" / "Kokoro"))
         candidates.append(str(Path(__file__).resolve().parent.parent / "audio" / "models"))
         for base in candidates:
@@ -178,6 +179,13 @@ class _XTTSBackend:
 
     @staticmethod
     def _resolve_local_xtts_dir() -> Optional[str]:
+        try:
+            from services.model_manager import resolve_existing_xtts_dir
+            found = resolve_existing_xtts_dir()
+            if found is not None:
+                return str(found)
+        except Exception:
+            pass
         candidates = []
         tts_home = os.environ.get("TTS_HOME", "").strip()
         if tts_home:
@@ -189,6 +197,11 @@ class _XTTSBackend:
             candidates.append(os.path.join(local_app, "Luna", "models", "xtts", "tts", "tts_models--multilingual--multi-dataset--xtts_v2"))
             candidates.append(os.path.join(local_app, "tts", "tts_models--multilingual--multi-dataset--xtts_v2"))
         candidates.append(os.path.expanduser("~/.local/share/tts/tts_models--multilingual--multi-dataset--xtts_v2"))
+        hf_snapshots = Path.home() / ".cache" / "huggingface" / "hub" / "models--tts-hub--XTTS-v2" / "snapshots"
+        if hf_snapshots.is_dir():
+            for snap in sorted(hf_snapshots.iterdir(), reverse=True):
+                if snap.is_dir():
+                    candidates.append(str(snap))
         for d in candidates:
             if (
                 os.path.isdir(d)
@@ -206,6 +219,10 @@ class _XTTSBackend:
             local_app = os.environ.get("LOCALAPPDATA", "").strip()
             if local_app:
                 os.environ["TTS_HOME"] = os.path.join(local_app, "Luna", "models", "xtts")
+        local_dir = self._resolve_local_xtts_dir()
+        if local_dir is None:
+            from services.model_manager import ensure_xtts_model
+            local_dir = str(ensure_xtts_model())
         import torch
         import torchaudio
 

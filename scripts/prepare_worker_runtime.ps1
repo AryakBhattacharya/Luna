@@ -63,6 +63,8 @@ $excludePrefixes = @(
     "pycaw",
     "faster_whisper",
     "ctranslate2",
+    "sherpa_onnx",
+    "av",
     "pygetwindow",
     "pyscreeze",
     "pymsgbox",

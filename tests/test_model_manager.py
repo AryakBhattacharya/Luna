@@ -19,11 +19,10 @@ from services.model_manager import (
 class TestModelManager(unittest.TestCase):
     def test_managed_model_directories_respect_env_override(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            with patch.dict(os.environ, {"LUNA_MODELS_DIR": tmpdir}, clear=False):
-                os.environ.pop("LUNA_KOKORO_DIR", None)
+            with patch.dict(os.environ, {"LUNA_MODELS_DIR": tmpdir, "LUNA_KOKORO_DIR": str(Path(tmpdir) / "kokoro_custom")}, clear=False):
                 os.environ.pop("TTS_HOME", None)
                 self.assertEqual(get_models_root(), Path(tmpdir))
-                self.assertEqual(get_kokoro_dir(), Path(tmpdir) / "kokoro")
+                self.assertEqual(get_kokoro_dir(), Path(tmpdir) / "kokoro_custom")
                 self.assertEqual(get_xtts_dir(), Path(tmpdir) / "xtts")
                 self.assertTrue(get_kokoro_dir().is_dir())
                 self.assertTrue(get_xtts_dir().is_dir())

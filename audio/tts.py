@@ -61,6 +61,13 @@ _SHARED_AUDITION_PCM_CACHE: dict[tuple[str, str], tuple[np.ndarray, int]] = {}
 
 def _resolve_local_xtts_dir() -> str | None:
     """Locate a locally cached Coqui XTTS v2 model directory to avoid redundant Hub fetches."""
+    try:
+        from services.model_manager import resolve_existing_xtts_dir
+        found = resolve_existing_xtts_dir()
+        if found is not None:
+            return str(found)
+    except Exception:
+        pass
     candidates: list[str] = []
     tts_home = os.environ.get("TTS_HOME", "").strip()
     if tts_home:
