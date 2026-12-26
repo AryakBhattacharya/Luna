@@ -68,24 +68,28 @@ def resolve_worker_command(engine: str) -> tuple[list[str], str]:
             return [candidate, worker_script], str(resource_path("."))
 
     # 2. Bundled standalone worker executable or isolated Python runtime under workers/
-    workers_dir = resource_path("workers")
-    for exe_candidate in (
-        workers_dir / engine / "tts_worker.exe",
-        workers_dir / "tts_worker" / "tts_worker.exe",
-        workers_dir / "tts_worker.exe",
-    ):
-        if exe_candidate.is_file():
-            return [str(exe_candidate)], str(exe_candidate.parent)
-
     worker_script = resource_path("audio/tts_worker.py")
-    for py_candidate in (
-        workers_dir / engine / "python.exe",
-        workers_dir / engine / "Scripts" / "python.exe",
-        workers_dir / "python" / "python.exe",
-        workers_dir / "venv" / "Scripts" / "python.exe",
-    ):
-        if py_candidate.is_file():
-            return [str(py_candidate), str(worker_script)], str(resource_path("."))
+    worker_roots = [resource_path("workers")]
+    if is_frozen():
+        worker_roots.insert(0, Path(sys.executable).resolve().parent / "workers")
+
+    for workers_dir in worker_roots:
+        for exe_candidate in (
+            workers_dir / engine / "tts_worker.exe",
+            workers_dir / "tts_worker" / "tts_worker.exe",
+            workers_dir / "tts_worker.exe",
+        ):
+            if exe_candidate.is_file():
+                return [str(exe_candidate)], str(exe_candidate.parent)
+
+        for py_candidate in (
+            workers_dir / engine / "python.exe",
+            workers_dir / engine / "Scripts" / "python.exe",
+            workers_dir / "python" / "python.exe",
+            workers_dir / "venv" / "Scripts" / "python.exe",
+        ):
+            if py_candidate.is_file():
+                return [str(py_candidate), str(worker_script)], str(resource_path("."))
 
     # 3. Dev mode (non-frozen): use current Python interpreter
     if not is_frozen():

@@ -18,7 +18,18 @@ _atexit_registered = False
 
 
 def find_magnitude_exe() -> str | None:
-    """Locate the `magnitude` executable on PATH or in standard install folders."""
+    """Locate the `magnitude` executable: bundled runtime first, then PATH/standard folders."""
+    from utils.paths import is_frozen, resource_path
+
+    bundled_candidates: list[Path] = []
+    if is_frozen():
+        exe_dir = Path(sys.executable).resolve().parent
+        bundled_candidates.append(exe_dir / "runtime" / "magnitude" / "magnitude.exe")
+    bundled_candidates.append(resource_path("runtime/magnitude/magnitude.exe"))
+    for path in bundled_candidates:
+        if path.is_file():
+            return str(path)
+
     on_path = shutil.which("magnitude")
     if on_path:
         return on_path

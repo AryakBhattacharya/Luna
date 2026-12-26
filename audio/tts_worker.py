@@ -77,6 +77,9 @@ class _KokoroBackend:
         env_dir = os.environ.get("LUNA_KOKORO_DIR", "").strip()
         if env_dir:
             candidates.append(env_dir)
+        local_app = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app:
+            candidates.append(os.path.join(local_app, "Luna", "models", "kokoro"))
         if os.path.exists(r"F:\Luna Models\Kokoro"):
             candidates.append(r"F:\Luna Models\Kokoro")
         candidates.append(str(Path.home() / "Luna Models" / "Kokoro"))
@@ -101,7 +104,9 @@ class _KokoroBackend:
             return
         m, v = self._find_files()
         if not m or not v:
-            raise FileNotFoundError("Kokoro ONNX model files (kokoro-v1.0.onnx, voices-v1.0.bin) not found.")
+            from services.model_manager import ensure_kokoro_models
+            mp, vp = ensure_kokoro_models()
+            m, v = str(mp), str(vp)
         from kokoro_onnx import Kokoro
         self._kokoro = Kokoro(m, v)
 
@@ -177,8 +182,11 @@ class _XTTSBackend:
         tts_home = os.environ.get("TTS_HOME", "").strip()
         if tts_home:
             candidates.append(os.path.join(tts_home, "tts_models--multilingual--multi-dataset--xtts_v2"))
+            candidates.append(os.path.join(tts_home, "tts", "tts_models--multilingual--multi-dataset--xtts_v2"))
         local_app = os.environ.get("LOCALAPPDATA", "").strip()
         if local_app:
+            candidates.append(os.path.join(local_app, "Luna", "models", "xtts", "tts_models--multilingual--multi-dataset--xtts_v2"))
+            candidates.append(os.path.join(local_app, "Luna", "models", "xtts", "tts", "tts_models--multilingual--multi-dataset--xtts_v2"))
             candidates.append(os.path.join(local_app, "tts", "tts_models--multilingual--multi-dataset--xtts_v2"))
         candidates.append(os.path.expanduser("~/.local/share/tts/tts_models--multilingual--multi-dataset--xtts_v2"))
         for d in candidates:
@@ -194,6 +202,10 @@ class _XTTSBackend:
         if self._xtts is not None:
             return
         os.environ.setdefault("COQUI_TOS_AGREED", "1")
+        if not os.environ.get("TTS_HOME", "").strip():
+            local_app = os.environ.get("LOCALAPPDATA", "").strip()
+            if local_app:
+                os.environ["TTS_HOME"] = os.path.join(local_app, "Luna", "models", "xtts")
         import torch
         import torchaudio
 
