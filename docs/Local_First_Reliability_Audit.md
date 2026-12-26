@@ -46,6 +46,7 @@
 | **Application** | Windows reboot & automatic login startup | **NOT TESTED** | Verified `HKCU\...\Run` command (`"D:\Project\Luna\dist\Luna\Luna.exe" --minimized`) with `CWD=C:\Windows\System32`; physical Windows reboot requires user confirmation |
 | **Application** | Clean shutdown & no orphan workers | **PASS** | `atexit` + `shutdown_all_tts_workers()` + `stop_magnitude_service()` |
 | **Voice Input** | Sherpa-ONNX KWS & mic capture (`device=12`, `48000 Hz`) | **PASS** | `sherpa-onnx KWS initialized`, `State INITIALIZING -> IDLE_LISTENING` in `luna.log` |
+| **Voice Input** | Post-wake-word STT (`faster_whisper` isolated worker on CUDA) | **PASS** | `STT_WARM` (`device=cuda`, `47.1 s`), `STT_TRANSCRIBE` (`671.7 ms`) from `C:\Windows\System32` via `dist\Luna\workers\python\python.exe`; `tests.test_stt_worker`: `1/1 OK` |
 | **Voice Input** | Live spoken wake-word phrase detection & false-activation | **NOT TESTED** | Automated session has no physical microphone speech input |
 | **Voice Output** | Kokoro ONNX (`kokoro_heart`, `bella`, `nicole`, `sarah`, `emma`) | **PASS** | All 5 synthesized at 24 kHz (`778–971 ms` via worker; `bf_emma` `147,628` bytes from `C:\Temp\Luna Portable Test\`) |
 | **Voice Output** | XTTS `Maddie` & `Starling` via `dist\Luna\workers\python\python.exe` | **PASS** | Warm `69.1 s` (CUDA), `Maddie.wav` `2154.6 ms` (`164,944` B), `Starling.wav` `871.4 ms` (`159,824` B) |

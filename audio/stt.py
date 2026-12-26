@@ -1,4 +1,5 @@
 from collections import deque
+import os
 import re
 import threading
 import time
@@ -6,9 +7,17 @@ from typing import Callable, Optional
 
 import numpy as np
 import sounddevice as sd
-from faster_whisper import WhisperModel
 
 from audio.audio_capture import MIC_OWNERSHIP
+from utils.logger import get_logger
+from utils.paths import is_frozen
+
+_log = get_logger("stt")
+
+
+def _use_isolated_stt_worker() -> bool:
+    """Use isolated STT worker process in frozen builds or when explicitly enabled."""
+    return is_frozen() or os.environ.get("LUNA_USE_STT_WORKER", "").strip() == "1"
 
 _UNFINISHED_TAIL_RE = re.compile(
     r"(?:\b(and|but|so|because|or|if|when|wait|uh|um|like|that|to)\s*$|\.\.\.$|—$)",
@@ -32,16 +41,23 @@ class SpeechToText:
         speaking_speed_grace: float = 0.35,
         language: Optional[str] = "en",
     ):
-        hw_device = "cpu"
-        try:
-            import ctranslate2
-            if ctranslate2.get_cuda_device_count() > 0:
-                hw_device = "cuda"
-        except Exception:
-            pass
-
-        compute_type = "float16" if hw_device == "cuda" else "int8"
-        self.model = WhisperModel(model_size, device=hw_device, compute_type=compute_type)
+        self._model_size = model_size
+        self._use_worker = _use_isolated_stt_worker()
+        self.model = None
+        if self._use_worker:
+            from audio.tts_worker_client import get_tts_worker
+            get_tts_worker("faster_whisper").warm(timeout=60.0, model_size=model_size)
+        else:
+            from faster_whisper import WhisperModel
+            hw_device = "cpu"
+            try:
+                import ctranslate2
+                if ctranslate2.get_cuda_device_count() > 0:
+                    hw_device = "cuda"
+            except Exception:
+                pass
+            compute_type = "float16" if hw_device == "cuda" else "int8"
+            self.model = WhisperModel(model_size, device=hw_device, compute_type=compute_type)
         self.device = device
         self.vad_threshold = float(vad_threshold)
         self.energy_threshold = float(energy_threshold)
@@ -66,12 +82,15 @@ class SpeechToText:
             return self._vad_model
         with self._vad_lock:
             if self._vad_model is None:
-                try:
-                    from faster_whisper.vad import get_vad_model
-                    self._vad_model = get_vad_model()
-                except Exception as e:
-                    print(f"Silero VAD unavailable ({e}), falling back to RMS VAD.")
+                if is_frozen():
                     self._vad_model = False
+                else:
+                    try:
+                        from faster_whisper.vad import get_vad_model
+                        self._vad_model = get_vad_model()
+                    except Exception as e:
+                        _log.warning("Silero VAD unavailable (%s), falling back to RMS VAD.", e)
+                        self._vad_model = False
         return self._vad_model if self._vad_model is not False else None
 
     def _is_speech_frame(self, frame_512: np.ndarray, vad_state=None) -> tuple[bool, object]:
@@ -112,6 +131,17 @@ class SpeechToText:
         return False
 
     def _transcribe_audio(self, audio: np.ndarray) -> str:
+        if self._use_worker:
+            from audio.tts_worker_client import get_tts_worker
+            text = get_tts_worker("faster_whisper").transcribe(
+                audio,
+                model_size=self._model_size,
+                language=self.language,
+            )
+            if self._is_hallucination(text):
+                return ""
+            return text
+
         kwargs = {
             "beam_size": 1,
             "condition_on_previous_text": False,

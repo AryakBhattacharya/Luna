@@ -250,8 +250,35 @@ class TTSWorkerClient:
     def ping(self, timeout: float = 5.0) -> dict[str, Any]:
         return self._call_with_restart({"cmd": "ping"}, timeout=timeout)
 
-    def warm(self, timeout: float = 300.0) -> dict[str, Any]:
-        return self._call_with_restart({"cmd": "warm"}, timeout=timeout)
+    def warm(self, timeout: float = 300.0, model_size: str = "base") -> dict[str, Any]:
+        return self._call_with_restart({"cmd": "warm", "model_size": model_size}, timeout=timeout)
+
+    def transcribe(
+        self,
+        audio: np.ndarray,
+        model_size: str = "base",
+        language: Optional[str] = None,
+        timeout: float = 45.0,
+    ) -> str:
+        audio_path = os.path.join(tempfile.gettempdir(), f"luna_wstt_{uuid.uuid4().hex}.npy")
+        try:
+            np.save(audio_path, np.asarray(audio, dtype=np.float32), allow_pickle=False)
+            resp = self._call_with_restart(
+                {
+                    "cmd": "transcribe",
+                    "audio_path": audio_path,
+                    "model_size": model_size,
+                    "language": language,
+                },
+                timeout=timeout,
+            )
+            return str(resp.get("text") or "").strip()
+        finally:
+            if os.path.exists(audio_path):
+                try:
+                    os.remove(audio_path)
+                except OSError:
+                    pass
 
     def synthesize(
         self,

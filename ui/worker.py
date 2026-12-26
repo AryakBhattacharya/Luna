@@ -95,21 +95,26 @@ class VoiceWorker(QThread, _AgentWorkerMixin):
         self.initial_audio = initial_audio
 
     def run(self):
-        text, response = self.controller.process_voice(
-            on_user_text=self.user_text_ready.emit,
-            on_partial=self.partial_received.emit,
-            on_chunk=self.chunk_received.emit,
-            on_playback_caption=self.playback_caption_updated.emit,
-            on_speaking=self.speaking_started.emit,
-            on_barge_in=self.barge_in_detected.emit,
-            on_state=self.state_changed.emit,
-            attachment_path=self.attachment_path,
-            on_step=self.step_updated.emit,
-            approval_callback=self._request_approval,
-            cancel_check=self.is_cancelled,
-            initial_audio=self.initial_audio,
-        )
-        self.finished.emit(text, response)
+        try:
+            text, response = self.controller.process_voice(
+                on_user_text=self.user_text_ready.emit,
+                on_partial=self.partial_received.emit,
+                on_chunk=self.chunk_received.emit,
+                on_playback_caption=self.playback_caption_updated.emit,
+                on_speaking=self.speaking_started.emit,
+                on_barge_in=self.barge_in_detected.emit,
+                on_state=self.state_changed.emit,
+                attachment_path=self.attachment_path,
+                on_step=self.step_updated.emit,
+                approval_callback=self._request_approval,
+                cancel_check=self.is_cancelled,
+                initial_audio=self.initial_audio,
+            )
+            self.finished.emit(text, response)
+        except Exception:
+            from utils.logger import get_logger
+            get_logger("worker.voice").exception("Unhandled exception in VoiceWorker")
+            self.finished.emit(None, None)
 
 
 class GoogleAuthWorker(QThread):
@@ -131,16 +136,20 @@ class WakeWordWorker(QThread):
         self._start_paused = start_paused
 
     def run(self):
-        from audio.wake_word import WakeWordEngine
-        self._engine = WakeWordEngine(
-            start_paused=self._start_paused,
-            on_state_change=lambda _old, new, _reason: self.state_changed.emit(new.value),
-        )
-        self._engine.initialize()
-        while not self.isInterruptionRequested():
-            event = self._engine.listen_for_wake()
-            if event is not None and not self.isInterruptionRequested():
-                self.wake_detected.emit(event)
+        try:
+            from audio.wake_word import WakeWordEngine
+            self._engine = WakeWordEngine(
+                start_paused=self._start_paused,
+                on_state_change=lambda _old, new, _reason: self.state_changed.emit(new.value),
+            )
+            self._engine.initialize()
+            while not self.isInterruptionRequested():
+                event = self._engine.listen_for_wake()
+                if event is not None and not self.isInterruptionRequested():
+                    self.wake_detected.emit(event)
+        except Exception:
+            from utils.logger import get_logger
+            get_logger("worker.wake_word").exception("Unhandled exception in WakeWordWorker")
 
     def reload_config(self, cfg):
         if self._engine is not None:

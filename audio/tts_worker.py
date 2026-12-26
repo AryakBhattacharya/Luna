@@ -299,14 +299,66 @@ class _XTTSBackend:
         return out_wav, 24000
 
 
+class _WhisperBackend:
+    def __init__(self):
+        self._model = None
+        self._model_size = "base"
+        self._device = "cpu"
+
+    @property
+    def loaded(self) -> bool:
+        return self._model is not None
+
+    @property
+    def device(self) -> str:
+        return self._device
+
+    def warm(self, model_size: str = "base") -> None:
+        if self._model is not None and self._model_size == model_size:
+            return
+        import ctranslate2
+        from faster_whisper import WhisperModel
+
+        hw_device = "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
+        compute_type = "float16" if hw_device == "cuda" else "int8"
+        self._device = hw_device
+        self._model_size = model_size
+        self._model = WhisperModel(model_size, device=hw_device, compute_type=compute_type)
+
+    def transcribe(self, req: dict[str, Any]) -> str:
+        model_size = str(req.get("model_size") or "base")
+        self.warm(model_size=model_size)
+        audio_path = str(req["audio_path"])
+        audio = np.load(audio_path, allow_pickle=False)
+        kwargs: dict[str, Any] = {
+            "beam_size": int(req.get("beam_size", 1)),
+            "condition_on_previous_text": False,
+            "no_speech_threshold": 0.6,
+            "initial_prompt": str(
+                req.get("initial_prompt")
+                or "Luna, weather, calendar, drive, gmail, tasks, timer, open, search."
+            ),
+        }
+        lang = req.get("language")
+        if lang:
+            kwargs["language"] = str(lang)
+        segments, _ = self._model.transcribe(audio, **kwargs)
+        return " ".join(seg.text.strip() for seg in segments).strip()
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Luna isolated TTS worker")
-    parser.add_argument("--engine", required=True, choices=["kokoro_onnx", "xtts_v2"])
+    parser = argparse.ArgumentParser(description="Luna isolated voice worker")
+    parser.add_argument("--engine", required=True, choices=["kokoro_onnx", "xtts_v2", "faster_whisper"])
     parser.add_argument("--token", required=True)
     parser.add_argument("--parent-pid", type=int, default=0)
     args = parser.parse_args()
 
-    backend = _KokoroBackend() if args.engine == "kokoro_onnx" else _XTTSBackend()
+    if args.engine == "kokoro_onnx":
+        backend = _KokoroBackend()
+    elif args.engine == "xtts_v2":
+        backend = _XTTSBackend()
+    else:
+        backend = _WhisperBackend()
 
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.bind(("127.0.0.1", 0))
@@ -357,7 +409,10 @@ def main() -> int:
                         )
                     elif cmd == "warm":
                         t0 = time.perf_counter()
-                        backend.warm()
+                        if isinstance(backend, _WhisperBackend):
+                            backend.warm(model_size=str(req.get("model_size") or "base"))
+                        else:
+                            backend.warm()
                         _send_msg(
                             conn,
                             {
@@ -365,6 +420,22 @@ def main() -> int:
                                 "engine": args.engine,
                                 "device": backend.device,
                                 "load_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                            },
+                        )
+                    elif cmd == "transcribe":
+                        if not isinstance(backend, _WhisperBackend):
+                            _send_msg(conn, {"ok": False, "error": "transcribe only supported for faster_whisper"})
+                            continue
+                        t0 = time.perf_counter()
+                        text = backend.transcribe(req)
+                        _send_msg(
+                            conn,
+                            {
+                                "ok": True,
+                                "engine": args.engine,
+                                "device": backend.device,
+                                "text": text,
+                                "transcribe_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                             },
                         )
                     elif cmd == "synthesize":
