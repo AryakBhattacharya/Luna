@@ -11,7 +11,26 @@ import shutil
 import sqlite3
 import uuid
 
-DEFAULT_STUDIO_DB = os.path.join("core", "state", "video_studio.db")
+from utils.logger import get_logger
+from utils.paths import app_data_path
+
+_log = get_logger("video_studio_store")
+
+
+def resolve_studio_db_path(db_path: str | None = None) -> str:
+    """Resolve studio/media DB path to a writable user-data location (never CWD-relative)."""
+    raw = (db_path or "").strip()
+    if raw == ":memory:":
+        return raw
+    if not raw:
+        return str(app_data_path("core/state/video_studio.db"))
+    p = Path(raw)
+    if p.is_absolute():
+        return str(p)
+    return str(app_data_path(p))
+
+
+DEFAULT_STUDIO_DB = str(app_data_path("core/state/video_studio.db"))
 DEFAULT_PROJECTS_ROOT = (
     r"F:\Luna Models\Luna Projects"
     if os.path.exists(r"F:\Luna Models")
@@ -137,9 +156,12 @@ class VideoStudioStore:
     """SQLite-backed store for Video Studio projects, scenes, and organized asset folders."""
 
     def __init__(self, db_path: str = DEFAULT_STUDIO_DB, projects_root: str = DEFAULT_PROJECTS_ROOT):
-        self.db_path = db_path
+        self.db_path = resolve_studio_db_path(db_path)
         self.projects_root = projects_root
-        os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
+        if self.db_path != ":memory:":
+            db_dir = os.path.dirname(self.db_path)
+            _log.info("Initializing VideoStudioStore DB directory: %s", db_dir)
+            os.makedirs(db_dir, exist_ok=True)
         os.makedirs(self.projects_root, exist_ok=True)
         self._init_db()
 

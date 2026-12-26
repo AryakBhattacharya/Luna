@@ -42,7 +42,8 @@
 
 | Category | Test | Result | Evidence / Notes |
 |---|---|---|---|
-| **Application** | Launch `Luna.exe` from `C:\Windows\Temp` (clean env) | **PASS** | `PORTABLE_GUI_ALIVE=True`, `Starting minimized to tray`, `crash.log` empty |
+| **Application** | Launch `Luna.exe --minimized` from `C:\Windows\System32`, `C:\Windows\Temp`, `D:\Project\Luna` | **PASS** | `ALIVE=True` across all 3 CWDs; `MediaJobStore`/`VideoStudioStore`/`GenerationLogger` resolve to `%LOCALAPPDATA%\Luna\core\state`; `SYS32_CORE_EXISTS=False`, `ORPHAN_LUNA=0`, `crash.log` empty |
+| **Application** | Windows reboot & automatic login startup | **NOT TESTED** | Verified `HKCU\...\Run` command (`"D:\Project\Luna\dist\Luna\Luna.exe" --minimized`) with `CWD=C:\Windows\System32`; physical Windows reboot requires user confirmation |
 | **Application** | Clean shutdown & no orphan workers | **PASS** | `atexit` + `shutdown_all_tts_workers()` + `stop_magnitude_service()` |
 | **Voice Input** | Sherpa-ONNX KWS & mic capture (`device=12`, `48000 Hz`) | **PASS** | `sherpa-onnx KWS initialized`, `State INITIALIZING -> IDLE_LISTENING` in `luna.log` |
 | **Voice Input** | Live spoken wake-word phrase detection & false-activation | **NOT TESTED** | Automated session has no physical microphone speech input |

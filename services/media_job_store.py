@@ -8,7 +8,10 @@ import os
 import sqlite3
 import uuid
 
-from services.video_studio_store import DEFAULT_STUDIO_DB
+from services.video_studio_store import DEFAULT_STUDIO_DB, resolve_studio_db_path
+from utils.logger import get_logger
+
+_log = get_logger("media_job_store")
 
 JOB_STATES = (
     "QUEUED",
@@ -65,8 +68,11 @@ class MediaJobStore:
     """SQLite persistence for background image/video generation jobs."""
 
     def __init__(self, db_path: str = DEFAULT_STUDIO_DB):
-        self.db_path = db_path
-        os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
+        self.db_path = resolve_studio_db_path(db_path)
+        if self.db_path != ":memory:":
+            db_dir = os.path.dirname(self.db_path)
+            _log.info("Initializing MediaJobStore DB directory: %s", db_dir)
+            os.makedirs(db_dir, exist_ok=True)
         self._init_db()
 
     @contextmanager
