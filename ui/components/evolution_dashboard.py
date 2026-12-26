@@ -414,7 +414,13 @@ class EvolutionDashboardWorkspace(QWidget):
                 ts = str(ev.get("timestamp", ""))[:19].replace("T", " ")
                 itype = ev.get("interaction_type", "conversation")
                 res = float(ev.get("user_resistance_level", 0.2))
-                lines.append(f"• {ts} [{itype}] resistance={res:.2f}, completed={bool(ev.get('action_completed'))}")
+                is_comp = (
+                    bool(ev["interaction_completed"])
+                    if "interaction_completed" in ev
+                    else bool(ev.get("action_completed"))
+                )
+                ev_status = ev.get("status") or ("completed" if is_comp else "incomplete")
+                lines.append(f"• {ts} [{itype}] status={ev_status}, completed={is_comp}, resistance={res:.2f}")
             self.events_lbl.setText("\n".join(lines))
         else:
             self.events_lbl.setText("No recorded evolution events yet.")

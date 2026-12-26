@@ -39,6 +39,38 @@ def _compute_edge_prosody(
     return f"{rate_pct:+d}%", f"{pitch_hz:+d}Hz"
 
 
+AUDITION_SAMPLE_TEXT = (
+    "Wait, really? That's actually fascinating. I didn't expect things to turn out this way, "
+    "but now I'm curious to know more. Tell me what happened next, because I definitely want "
+    "to hear the rest of the story."
+)
+
+_SHARED_XTTS_LOCK = threading.Lock()
+_SHARED_XTTS = None
+_SHARED_SPEAKER_LATENTS: dict[tuple[str, float], tuple[object, object]] = {}
+_SHARED_AUDITION_PCM_CACHE: dict[tuple[str, str], tuple[np.ndarray, int]] = {}
+
+
+def _resolve_local_xtts_dir() -> str | None:
+    """Locate a locally cached Coqui XTTS v2 model directory to avoid redundant Hub fetches."""
+    candidates: list[str] = []
+    tts_home = os.environ.get("TTS_HOME", "").strip()
+    if tts_home:
+        candidates.append(os.path.join(tts_home, "tts_models--multilingual--multi-dataset--xtts_v2"))
+    local_app = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app:
+        candidates.append(os.path.join(local_app, "tts", "tts_models--multilingual--multi-dataset--xtts_v2"))
+    candidates.append(os.path.expanduser("~/.local/share/tts/tts_models--multilingual--multi-dataset--xtts_v2"))
+    for d in candidates:
+        if (
+            os.path.isdir(d)
+            and os.path.isfile(os.path.join(d, "model.pth"))
+            and os.path.isfile(os.path.join(d, "config.json"))
+        ):
+            return d
+    return None
+
+
 class TextToSpeech:
     """
     Non-blocking, interruptible, multi-engine, emotion-aware TTS.
@@ -222,11 +254,15 @@ class TextToSpeech:
             print(f"Kokoro ONNX error ({e}), falling back.")
             return None
 
-    def _try_xtts(self, seg: PreparedSpeechSegment, out_wav: str) -> bool:
-        sample = self.voice_sample or self._resolve_sample(self.active_profile.sample_path)
-        if not sample:
-            return False
-        try:
+    def _get_or_load_xtts(self):
+        global _SHARED_XTTS
+        if self._xtts is not None:
+            return self._xtts
+        with _SHARED_XTTS_LOCK:
+            if _SHARED_XTTS is not None:
+                self._xtts = _SHARED_XTTS
+                return self._xtts
+
             os.environ.setdefault("COQUI_TOS_AGREED", "1")
             import torch
             import torchaudio
@@ -238,15 +274,65 @@ class TextToSpeech:
                 return tensor, sr
 
             torchaudio.load = _sf_load
-
             from TTS.api import TTS
-            if self._xtts is None:
-                hw_device = "cuda" if torch.cuda.is_available() else "cpu"
-                self._xtts = TTS("tts_models/multilingual/multi-dataset/xtts_v2").to(hw_device)
-            self._xtts.tts_to_file(
+
+            hw_device = "cuda" if torch.cuda.is_available() else "cpu"
+            local_dir = _resolve_local_xtts_dir()
+            if local_dir:
+                prev_offline = os.environ.get("HF_HUB_OFFLINE")
+                os.environ["HF_HUB_OFFLINE"] = "1"
+                try:
+                    _SHARED_XTTS = TTS(
+                        model_path=local_dir,
+                        config_path=os.path.join(local_dir, "config.json"),
+                        progress_bar=False,
+                    ).to(hw_device)
+                finally:
+                    if prev_offline is None:
+                        os.environ.pop("HF_HUB_OFFLINE", None)
+                    else:
+                        os.environ["HF_HUB_OFFLINE"] = prev_offline
+            else:
+                _SHARED_XTTS = TTS("tts_models/multilingual/multi-dataset/xtts_v2").to(hw_device)
+
+            self._xtts = _SHARED_XTTS
+            return self._xtts
+
+    def _try_xtts(self, seg: PreparedSpeechSegment, out_wav: str) -> bool:
+        sample = self.voice_sample or self._resolve_sample(self.active_profile.sample_path)
+        if not sample:
+            return False
+        try:
+            xtts = self._get_or_load_xtts()
+            lang = self.active_profile.language[:2] or "en"
+
+            # Fast path: reuse cached speaker conditioning latents when available
+            synthesizer = getattr(xtts, "synthesizer", None)
+            xtts_model = getattr(synthesizer, "tts_model", None) if synthesizer is not None else None
+            if xtts_model is not None and hasattr(xtts_model, "get_conditioning_latents") and hasattr(xtts_model, "inference"):
+                abs_sample = os.path.abspath(sample)
+                mtime = os.path.getmtime(abs_sample) if os.path.exists(abs_sample) else 0.0
+                cache_key = (abs_sample, mtime)
+                latents = _SHARED_SPEAKER_LATENTS.get(cache_key)
+                if latents is None:
+                    latents = xtts_model.get_conditioning_latents(audio_path=[abs_sample])
+                    _SHARED_SPEAKER_LATENTS[cache_key] = latents
+                gpt_cond_latent, speaker_embedding = latents
+                out = xtts_model.inference(
+                    text=seg.text,
+                    language=lang,
+                    gpt_cond_latent=gpt_cond_latent,
+                    speaker_embedding=speaker_embedding,
+                    speed=seg.speed_factor,
+                )
+                wav_arr = np.asarray(out["wav"], dtype=np.float32)
+                sf.write(out_wav, wav_arr, 24000)
+                return os.path.exists(out_wav)
+
+            xtts.tts_to_file(
                 text=seg.text,
                 speaker_wav=sample,
-                language=self.active_profile.language[:2] or "en",
+                language=lang,
                 file_path=out_wav,
                 speed=seg.speed_factor,
             )
@@ -283,10 +369,43 @@ class TextToSpeech:
         if not frames:
             return None
         audio = np.concatenate(frames, axis=0)
+        if audio.ndim == 2:
+            audio = audio.squeeze(axis=1) if audio.shape[1] == 1 else audio.mean(axis=1)
         max_val = np.max(np.abs(audio))
         if max_val > 1.0:
             audio = audio / max_val
-        return audio, sample_rate
+        return audio.astype(np.float32), sample_rate
+
+    def _try_pyttsx3_pcm(self, text: str, speed_factor: float = 1.0):
+        wav_path = None
+        try:
+            import pyttsx3
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+                wav_path = tmp.name
+            engine = pyttsx3.init()
+            voices = engine.getProperty("voices") or []
+            for v in voices:
+                name = (getattr(v, "name", "") or "").lower()
+                if "zira" in name or "female" in name or "hazel" in name:
+                    engine.setProperty("voice", v.id)
+                    break
+            engine.setProperty("rate", int(180 * speed_factor))
+            engine.save_to_file(text, wav_path)
+            engine.runAndWait()
+            if os.path.exists(wav_path) and os.path.getsize(wav_path) > 44:
+                audio, sr = sf.read(wav_path, dtype="float32")
+                if audio.ndim == 2:
+                    audio = audio.squeeze(axis=1) if audio.shape[1] == 1 else audio.mean(axis=1)
+                return audio.astype(np.float32), int(sr)
+        except Exception as e:
+            print(f"pyttsx3 PCM error: {e}")
+        finally:
+            if wav_path and os.path.exists(wav_path):
+                try:
+                    os.remove(wav_path)
+                except Exception:
+                    pass
+        return None
 
     def _speak_pyttsx3(self, text: str, speed_factor: float = 1.0):
         try:
@@ -436,17 +555,97 @@ class TextToSpeech:
         if wait:
             self._done_event.wait()
 
-    def audition_profile(self, profile_id: str, sample_text: str = "") -> bool:
-        prev = self.active_profile.id
-        if not self.set_active_profile(profile_id):
+    def stop_audition(self) -> None:
+        self.stop()
+
+    def audition_profile(self, profile_id: str, sample_text: str = "", on_state=None) -> bool:
+        prof = self.profile_manager.get_profile(profile_id)
+        if prof is None:
             return False
-        text = sample_text or "Wait, really? That actually makes a lot of sense—let's try it."
-        try:
-            self.speak(text, wait=False)
-            return True
-        finally:
-            # Keep selected or restore? Audition leaves preview non-blocking; caller decides default.
-            _ = prev
+        text = sample_text or AUDITION_SAMPLE_TEXT
+        self.stop()
+        self._stop_event.clear()
+
+        def _notify(st: str):
+            if on_state is not None:
+                try:
+                    on_state(st)
+                except Exception:
+                    pass
+
+        def _run():
+            _notify("loading")
+            try:
+                cache_key = (prof.id, text)
+                pcm = _SHARED_AUDITION_PCM_CACHE.get(cache_key)
+                if pcm is None:
+                    # Synthesize for target profile without mutating active_profile
+                    prev_prof = self.active_profile
+                    prev_sample = self.voice_sample
+                    prev_cloning = self.use_voice_cloning
+                    try:
+                        self.active_profile = prof
+                        self.use_voice_cloning = (prof.engine == "xtts_v2")
+                        self.voice_sample = self._resolve_sample(prof.sample_path)
+                        if prof.engine == "pyttsx3":
+                            pcm = self._try_pyttsx3_pcm(text, speed_factor=self.speaking_speed)
+                            if pcm is not None and not self._stop_event.is_set():
+                                _SHARED_AUDITION_PCM_CACHE[cache_key] = pcm
+                            elif not self._stop_event.is_set():
+                                _notify("playing")
+                                self._speak_pyttsx3(text, speed_factor=self.speaking_speed)
+                                _notify("idle")
+                                return
+                        else:
+                            _, segs = SpeechPrepPipeline.prepare(
+                                text,
+                                base_speed=self.speaking_speed,
+                                intensity=self.expressive_intensity,
+                                pitch_offset_hz=int(prof.settings.get("pitch_offset_hz", 0)),
+                                engine_capabilities=prof.emotion_capabilities,
+                            )
+                            if not segs:
+                                segs = [PreparedSpeechSegment(text=text)]
+                            chunks = []
+                            out_sr = 24000
+                            for seg in segs:
+                                if self._stop_event.is_set():
+                                    break
+                                seg_pcm = self._synthesize_to_pcm(seg)
+                                if seg_pcm is None:
+                                    continue
+                                arr, sr = seg_pcm
+                                out_sr = sr
+                                arr = np.asarray(arr, dtype=np.float32)
+                                if arr.ndim == 2:
+                                    arr = arr.squeeze(axis=1) if arr.shape[1] == 1 else arr.mean(axis=1)
+                                elif arr.ndim > 2:
+                                    arr = arr.reshape(-1)
+                                chunks.append(arr)
+                                pause_samples = int(max(0.0, float(getattr(seg, "pause_after", 0.22))) * sr)
+                                if pause_samples > 0:
+                                    chunks.append(np.zeros(pause_samples, dtype=np.float32))
+                            if chunks and not self._stop_event.is_set():
+                                pcm = (np.concatenate(chunks), out_sr)
+                                _SHARED_AUDITION_PCM_CACHE[cache_key] = pcm
+                    finally:
+                        self.active_profile = prev_prof
+                        self.voice_sample = prev_sample
+                        self.use_voice_cloning = prev_cloning
+
+                if self._stop_event.is_set() or pcm is None:
+                    _notify("idle")
+                    return
+                _notify("playing")
+                audio, sr = pcm
+                self._play_pcm_interruptible(audio, sr)
+            except Exception:
+                _notify("error")
+                return
+            _notify("idle")
+
+        threading.Thread(target=_run, daemon=True).start()
+        return True
 
     def create_session(self, on_audio_frame=None, on_playback_caption=None):
         self._stop_event.clear()

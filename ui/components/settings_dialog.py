@@ -1,12 +1,12 @@
 import json
 from pathlib import Path
 from utils.paths import get_config_path, resource_path
-from PyQt6.QtCore import QSettings, Qt
+from PyQt6.QtCore import QSettings, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QComboBox,
     QDialogButtonBox, QLabel, QTabWidget, QWidget, QPushButton,
     QLineEdit, QTextEdit, QListWidget, QListWidgetItem, QGroupBox,
-    QScrollArea, QCheckBox, QDoubleSpinBox, QMessageBox
+    QScrollArea, QCheckBox, QDoubleSpinBox, QMessageBox, QMenu, QWidgetAction
 )
 import sounddevice as sd
 
@@ -30,6 +30,175 @@ CONVERSATION_MODELS = [
 ]
 
 
+class VoiceProfileSelector(QWidget):
+    """
+    Voice profile dropdown with an individual ▶/■ audition button beside each voice.
+    Auditioning previews a voice without changing the active selection, prevents
+    overlapping samples, and stops playback when the menu closes.
+    """
+
+    selection_changed = pyqtSignal(str)
+    _audition_state_changed = pyqtSignal(str, str)  # profile_id, state (loading|playing|idle|error)
+
+    def __init__(self, voice_mgr, parent=None):
+        super().__init__(parent)
+        self._voice_mgr = voice_mgr
+        self._items: list[tuple[str, str]] = []  # (label, data)
+        self._current_index = -1
+        self._tts = None
+        self._playing_pid = ""
+        self._play_buttons: dict[str, QPushButton] = {}
+        self._status_labels: dict[str, QLabel] = {}
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.trigger_btn = QPushButton("Select Voice ▾")
+        self.trigger_btn.setObjectName("modelSelectorBtn")
+        self.trigger_btn.setStyleSheet("text-align: left; padding: 6px 12px;")
+        self.trigger_btn.clicked.connect(self._open_menu)
+        lay.addWidget(self.trigger_btn, 1)
+
+        self._menu = QMenu(self)
+        self._menu.aboutToHide.connect(self.stop_audition)
+        self._audition_state_changed.connect(self._on_audition_state_ui)
+
+    def addItem(self, label: str, data: str = ""):
+        self._items.append((label, data))
+        if self._current_index < 0:
+            self.setCurrentIndex(0)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemData(self, idx: int):
+        if 0 <= idx < len(self._items):
+            return self._items[idx][1]
+        return None
+
+    def findData(self, data: str) -> int:
+        for i, (_lbl, d) in enumerate(self._items):
+            if d == data:
+                return i
+        return -1
+
+    def setCurrentIndex(self, idx: int):
+        if 0 <= idx < len(self._items):
+            self._current_index = idx
+            self.trigger_btn.setText(f"{self._items[idx][0]}  ▾")
+
+    def currentData(self) -> str:
+        if 0 <= self._current_index < len(self._items):
+            return self._items[self._current_index][1]
+        return ""
+
+    def currentText(self) -> str:
+        if 0 <= self._current_index < len(self._items):
+            return self._items[self._current_index][0]
+        return ""
+
+    def _ensure_tts(self):
+        if self._tts is None:
+            from audio.tts import TextToSpeech
+            self._tts = TextToSpeech(profile_manager=self._voice_mgr)
+        return self._tts
+
+    def stop_audition(self):
+        if self._tts is not None:
+            self._tts.stop_audition()
+        self._playing_pid = ""
+        for pid, btn in self._play_buttons.items():
+            btn.setText("▶")
+            lbl = self._status_labels.get(pid)
+            if lbl is not None:
+                lbl.setText("")
+
+    def _open_menu(self):
+        self._menu.clear()
+        self._play_buttons.clear()
+        self._status_labels.clear()
+
+        for idx, (label, data) in enumerate(self._items):
+            pid = data.replace("profile:", "", 1) if data.startswith("profile:") else data
+            row_w = QWidget()
+            rl = QHBoxLayout(row_w)
+            rl.setContentsMargins(8, 4, 8, 4)
+            rl.setSpacing(8)
+
+            prefix = "✓ " if idx == self._current_index else "   "
+            sel_btn = QPushButton(f"{prefix}{label}")
+            sel_btn.setStyleSheet(
+                "QPushButton { background: transparent; color: #F4F3FA; border: none; text-align: left; padding: 4px 6px; }"
+                "QPushButton:hover { background-color: #252040; border-radius: 6px; }"
+            )
+            sel_btn.clicked.connect(lambda _, i=idx, d=data: self._select_item(i, d))
+            rl.addWidget(sel_btn, 1)
+
+            st_lbl = QLabel("")
+            st_lbl.setStyleSheet("color: #A6A8BC; font-size: 8pt; background: transparent;")
+            self._status_labels[pid] = st_lbl
+            rl.addWidget(st_lbl)
+
+            play_btn = QPushButton("▶")
+            play_btn.setFixedSize(30, 26)
+            play_btn.setToolTip(f"Audition {label}")
+            play_btn.setStyleSheet(
+                "QPushButton { background-color: #20253A; color: #C4B5FD; border: 1px solid #30344A; "
+                "border-radius: 6px; padding: 0px; min-width: 30px; min-height: 26px; font-size: 10pt; }"
+                "QPushButton:hover { background-color: #A78BFA; color: #080A12; }"
+            )
+            play_btn.clicked.connect(lambda _, p=pid: self.audition_voice(p))
+            self._play_buttons[pid] = play_btn
+            rl.addWidget(play_btn)
+
+            act = QWidgetAction(self._menu)
+            act.setDefaultWidget(row_w)
+            self._menu.addAction(act)
+
+        self._menu.setMinimumWidth(max(340, self.width()))
+        self._menu.exec(self.trigger_btn.mapToGlobal(self.trigger_btn.rect().bottomLeft()))
+
+    def _select_item(self, idx: int, data: str):
+        self.setCurrentIndex(idx)
+        self._menu.close()
+        self.selection_changed.emit(data)
+
+    def audition_voice(self, profile_id: str):
+        if self._playing_pid == profile_id:
+            self.stop_audition()
+            return
+        self.stop_audition()
+        self._playing_pid = profile_id
+        try:
+            tts = self._ensure_tts()
+            tts.audition_profile(
+                profile_id,
+                on_state=lambda st, pid=profile_id: self._audition_state_changed.emit(pid, st),
+            )
+        except Exception:
+            self._audition_state_changed.emit(profile_id, "error")
+
+    def _on_audition_state_ui(self, pid: str, state: str):
+        btn = self._play_buttons.get(pid)
+        lbl = self._status_labels.get(pid)
+        if state == "loading":
+            if btn:
+                btn.setText("⏳")
+            if lbl:
+                lbl.setText("Loading...")
+        elif state == "playing":
+            if btn:
+                btn.setText("■")
+            if lbl:
+                lbl.setText("Playing")
+        else:
+            if btn:
+                btn.setText("▶")
+            if lbl:
+                lbl.setText("Error" if state == "error" else "")
+            if self._playing_pid == pid:
+                self._playing_pid = ""
+
+
 class SettingsDialog(QDialog):
     """
     In-app settings for Voice & Model, Google Account OAuth, and User Profile & Memory.
@@ -42,12 +211,15 @@ class SettingsDialog(QDialog):
         use_cloning: bool = True,
         voice_sample: str = "audio/voices/Starling.wav",
         memory_store=None,
+        embedded: bool = False,
         parent=None,
     ):
         super().__init__(parent)
         self.setWindowTitle("Luna Settings")
-        self.setMinimumSize(520, 500)
+        if not embedded:
+            self.setMinimumSize(520, 500)
         self.memory_store = memory_store
+        self._embedded = embedded
         self._auth_worker = None
 
         layout = QVBoxLayout(self)
@@ -58,9 +230,9 @@ class SettingsDialog(QDialog):
         voice_tab = QWidget()
         form = QFormLayout(voice_tab)
 
-        self.voice_combo = QComboBox()
         from audio.voice_profiles import VoiceProfileManager
         self._voice_mgr = VoiceProfileManager()
+        self.voice_combo = VoiceProfileSelector(self._voice_mgr, parent=self)
         for prof in self._voice_mgr.list_profiles():
             self.voice_combo.addItem(prof.name, f"profile:{prof.id}")
 
@@ -71,25 +243,16 @@ class SettingsDialog(QDialog):
         if idx >= 0:
             self.voice_combo.setCurrentIndex(idx)
 
-        voice_row = QHBoxLayout()
-        voice_row.addWidget(self.voice_combo, 1)
-        self.audition_btn = QPushButton("Audition")
-        self.audition_btn.clicked.connect(self._audition_selected_voice)
-        voice_row.addWidget(self.audition_btn)
-        form.addRow(QLabel("TTS Voice Profile:"), voice_row)
+        form.addRow(QLabel("TTS Voice Profile:"), self.voice_combo)
 
         self.mic_combo = QComboBox()
         self.mic_combo.addItem("System Default", None)
-        try:
-            for dev_idx, dev in enumerate(sd.query_devices()):
-                if dev.get("max_input_channels", 0) > 0:
-                    self.mic_combo.addItem(f"{dev_idx}: {dev['name']}", dev_idx)
-        except Exception:
-            pass
-        if current_device is not None:
-            pos = self.mic_combo.findData(current_device)
-            if pos >= 0:
-                self.mic_combo.setCurrentIndex(pos)
+        self._initial_device = current_device
+        if not embedded:
+            self._populate_mic_devices()
+        else:
+            from PyQt6.QtCore import QTimer
+            QTimer.singleShot(400, self._populate_mic_devices)
         form.addRow(QLabel("Microphone:"), self.mic_combo)
 
         self.stt_lang_combo = QComboBox()
@@ -197,6 +360,9 @@ class SettingsDialog(QDialog):
         self.ww_status_label = QLabel("")
         alias_layout.addWidget(self.ww_status_label)
 
+        self.voice_tab = voice_tab
+        self.ww_group = ww_group
+        self.alias_group = alias_group
         voice_scroll = QScrollArea()
         voice_scroll.setWidgetResizable(True)
         voice_container = QWidget()
@@ -205,10 +371,12 @@ class SettingsDialog(QDialog):
         vc_layout.addWidget(ww_group)
         vc_layout.addWidget(alias_group)
         voice_scroll.setWidget(voice_container)
+        self.voice_scroll = voice_scroll
         self.tabs.addTab(voice_scroll, "General & Voice")
 
         # ---- Tab 2: Google Account ----
         google_tab = QWidget()
+        self.google_tab = google_tab
         g_layout = QVBoxLayout(google_tab)
 
         g_box = QGroupBox("Google Workspace Connection (Calendar, Gmail, Drive, Tasks)")
@@ -294,6 +462,7 @@ class SettingsDialog(QDialog):
         fg_layout.addLayout(fact_edit_row)
         p_layout.addWidget(facts_group)
 
+        self.profile_tab = profile_tab
         self.tabs.addTab(profile_tab, "User Profile & Memory")
         self._load_profile_and_facts()
 
@@ -375,6 +544,7 @@ class SettingsDialog(QDialog):
         mt_outer = QVBoxLayout(media_tab)
         mt_outer.setContentsMargins(0, 0, 0, 0)
         mt_outer.addWidget(m_scroll)
+        self.media_tab = media_tab
         self.tabs.addTab(media_tab, "Media Accounts")
 
         # ---- Dialog Buttons ----
@@ -383,7 +553,23 @@ class SettingsDialog(QDialog):
         )
         buttons.accepted.connect(self._on_save)
         buttons.rejected.connect(self.reject)
+        self.buttons = buttons
+        if embedded:
+            buttons.hide()
         layout.addWidget(buttons)
+
+    def _populate_mic_devices(self):
+        try:
+            for dev_idx, dev in enumerate(sd.query_devices()):
+                if dev.get("max_input_channels", 0) > 0:
+                    if self.mic_combo.findData(dev_idx) < 0:
+                        self.mic_combo.addItem(f"{dev_idx}: {dev['name']}", dev_idx)
+        except Exception:
+            pass
+        if self._initial_device is not None:
+            pos = self.mic_combo.findData(self._initial_device)
+            if pos >= 0:
+                self.mic_combo.setCurrentIndex(pos)
 
     def _refresh_google_status(self, status: dict = None):
         status = status or get_auth_status()
@@ -481,7 +667,7 @@ class SettingsDialog(QDialog):
         cnt = sync_cookies_from_profile(preferred_browser=pref)
         self.media_cookie_status.setText(f"Synced {cnt} cookie(s) from Luna's media browser profile.")
 
-    def _on_save(self):
+    def save_all(self):
         if self.memory_store is not None:
             fields = {k: w.text() for k, w in self.profile_inputs.items()}
             fields["custom_instructions"] = self.custom_instructions_edit.toPlainText()
@@ -497,15 +683,15 @@ class SettingsDialog(QDialog):
             for key, (u, p) in self.media_cred_inputs.items()
         }
         save_media_credentials(creds)
+
+    def _on_save(self):
+        self.save_all()
         self.accept()
 
     def _audition_selected_voice(self):
         data = self.voice_combo.currentData() or ""
-        if data.startswith("profile:"):
-            pid = data.split("profile:", 1)[1]
-            from audio.tts import TextToSpeech
-            tts = TextToSpeech(profile_manager=self._voice_mgr)
-            tts.audition_profile(pid)
+        pid = data.split("profile:", 1)[1] if data.startswith("profile:") else data
+        self.voice_combo.audition_voice(pid)
 
     def _on_ww_engine_changed(self):
         self._wake_cfg.engine = self.ww_engine_combo.currentData() or "sherpa_onnx"

@@ -11,6 +11,9 @@ from openai import OpenAI
 
 from services.config_loader import load_model_config
 from utils.event_logger import EventLogger
+from utils.logger import get_logger
+
+_log = get_logger("llm_client")
 
 
 class LLMClient:
@@ -220,9 +223,10 @@ class LLMClient:
         if provider == "magnitude":
             from services.magnitude_lifecycle import is_magnitude_running
             if not is_magnitude_running(timeout=0.5):
-                print(
-                    f"[LLM preflight] Magnitude server not reachable at 127.0.0.1:10100 "
-                    f"-> fast fallback to {fb_provider}/{fb_model}"
+                _log.warning(
+                    "Magnitude server not reachable at 127.0.0.1:10100 -> fast fallback to %s/%s",
+                    fb_provider,
+                    fb_model,
                 )
             else:
                 free_ram_mb, free_vram_mb = self._get_available_memory_mb()
@@ -235,16 +239,22 @@ class LLMClient:
                     self.low_resource_model, free_ram_mb, free_vram_mb
                 ):
                     vram_str = f"{free_vram_mb:.0f} MB" if free_vram_mb is not None else "N/A"
-                    print(
-                        f"[LLM preflight] Low memory (RAM={free_ram_mb:.0f} MB, VRAM={vram_str}) "
-                        f"for {model_name} -> switching to {self.low_resource_model}"
+                    _log.warning(
+                        "Low memory (RAM=%.0f MB, VRAM=%s) for %s -> switching to %s",
+                        free_ram_mb,
+                        vram_str,
+                        model_name,
+                        self.low_resource_model,
                     )
                     candidates.append(("magnitude", self.low_resource_model))
                 else:
                     vram_str = f"{free_vram_mb:.0f} MB" if free_vram_mb is not None else "N/A"
-                    print(
-                        f"[LLM preflight] Low memory (RAM={free_ram_mb:.0f} MB, VRAM={vram_str}) "
-                        f"for local Magnitude -> fast fallback to {fb_provider}/{fb_model}"
+                    _log.warning(
+                        "Low memory (RAM=%.0f MB, VRAM=%s) for local Magnitude -> fast fallback to %s/%s",
+                        free_ram_mb,
+                        vram_str,
+                        fb_provider,
+                        fb_model,
                     )
         else:
             candidates.append((provider, model_name))

@@ -4,6 +4,11 @@ import os
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
 from services.google_auth import get_credentials
+from utils.cache_manager import get_cache, make_cache_key
+from utils.logger import get_logger
+
+_log = get_logger("google.drive")
+_DRIVE_CACHE_TTL = 120
 
 
 class GoogleDriveService:
@@ -39,10 +44,16 @@ class GoogleDriveService:
             media_body=media,
             fields="id"
         ).execute()
+        get_cache().invalidate("google_drive")
 
         return f"Uploaded '{os.path.basename(resolved)}' to Google Drive."
 
     def search_files(self, query: str, max_results: int = 10):
+        cache = get_cache()
+        cache_key = make_cache_key("search_files", query, int(max_results))
+        cached = cache.get("google_drive", cache_key)
+        if isinstance(cached, str):
+            return cached
         try:
             safe_q = query.replace("'", "\\'")
             results = self.service.files().list(
@@ -52,9 +63,14 @@ class GoogleDriveService:
             ).execute()
             files = results.get("files", [])
             if not files:
-                return f"No Drive files matching '{query}'."
-            return "Drive files:\n" + "\n".join(f"- {f['name']} (id: {f['id']})" for f in files)
+                out = f"No Drive files matching '{query}'."
+                cache.set("google_drive", cache_key, out, ttl_seconds=_DRIVE_CACHE_TTL)
+                return out
+            out = "Drive files:\n" + "\n".join(f"- {f['name']} (id: {f['id']})" for f in files)
+            cache.set("google_drive", cache_key, out, ttl_seconds=_DRIVE_CACHE_TTL)
+            return out
         except Exception as e:
+            _log.warning("Failed to search Drive: %s", e)
             return f"Failed to search Drive: {str(e)}"
 
     def download_file(self, file_name: str, destination_dir: str = ""):

@@ -212,12 +212,19 @@ class EvolutionDashboardService:
         # Build historical series from recent interaction events (max 24 points)
         history_series = []
         for idx, ev in enumerate(conv_events[-24:], start=1):
+            is_completed = (
+                bool(ev["interaction_completed"])
+                if "interaction_completed" in ev
+                else bool(ev.get("action_completed", False))
+            )
+            ev_status = ev.get("status") or ("completed" if is_completed else "incomplete")
             history_series.append({
                 "index": idx,
                 "timestamp": str(ev.get("timestamp", ""))[:19],
                 "type": ev.get("interaction_type", "conversation"),
                 "resistance": float(ev.get("user_resistance_level", 0.2)),
-                "completed": bool(ev.get("action_completed", False)),
+                "completed": is_completed,
+                "status": ev_status,
                 "directive": bool(ev.get("directive_given", False)),
             })
 

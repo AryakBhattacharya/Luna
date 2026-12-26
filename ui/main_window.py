@@ -105,7 +105,6 @@ class MainWindow(QWidget):
 
     NAV_ITEMS = [
         ("home", "⌂", "Home"),
-        ("chat", "💬", "Chat"),
         ("evolution", "🧬", "Luna Profile"),
         ("agents", "🤖", "Agents"),
         ("workflows", "⚡", "Workflows"),
@@ -114,6 +113,11 @@ class MainWindow(QWidget):
         ("tools", "🛠", "Tools"),
         ("runs", "▶", "Runs"),
         ("settings", "⚙", "Settings"),
+    ]
+
+    _STACK_KEYS = [
+        "home", "chat", "evolution", "agents", "workflows",
+        "knowledge", "research", "tools", "runs", "settings",
     ]
 
     def __init__(self):
@@ -156,6 +160,7 @@ class MainWindow(QWidget):
         self.setWindowTitle("Luna")
         self.setWindowIcon(create_luna_icon(64))
         self.setMinimumSize(360, 420)
+        self._exiting = False
         self._settings_store = QSettings("Luna", "LunaDesktop")
         self._resize_save_timer = QTimer(self)
         self._resize_save_timer.setSingleShot(True)
@@ -181,7 +186,7 @@ class MainWindow(QWidget):
         sb_layout.setContentsMargins(10, 12, 10, 12)
         sb_layout.setSpacing(6)
 
-        # Brand Header
+        # Brand Header + Hamburger Toggle
         brand_row = QHBoxLayout()
         brand_row.setContentsMargins(4, 2, 4, 8)
         brand_row.setSpacing(8)
@@ -193,6 +198,13 @@ class MainWindow(QWidget):
         )
         brand_row.addWidget(self.brand_title)
         brand_row.addStretch()
+
+        self.sidebar_btn = QPushButton("☰")
+        self.sidebar_btn.setObjectName("iconBtn")
+        self.sidebar_btn.setToolTip("Collapse / Expand Sidebar")
+        self.sidebar_btn.setFixedSize(28, 28)
+        self.sidebar_btn.clicked.connect(self._toggle_sidebar)
+        brand_row.addWidget(self.sidebar_btn)
         sb_layout.addLayout(brand_row)
 
         # Primary Navigation (9 Workspaces)
@@ -223,6 +235,13 @@ class MainWindow(QWidget):
         proj_hdr.addWidget(proj_lbl)
         proj_hdr.addStretch()
 
+        self.search_toggle_btn = QPushButton("🔍")
+        self.search_toggle_btn.setObjectName("iconBtn")
+        self.search_toggle_btn.setFixedSize(24, 24)
+        self.search_toggle_btn.setToolTip("Search Conversations")
+        self.search_toggle_btn.clicked.connect(self._toggle_sidebar_search)
+        proj_hdr.addWidget(self.search_toggle_btn)
+
         self.add_project_btn = QPushButton("+")
         self.add_project_btn.setObjectName("iconBtn")
         self.add_project_btn.setFixedSize(24, 24)
@@ -242,6 +261,8 @@ class MainWindow(QWidget):
         self.sidebar_search_input.setPlaceholderText("Search conversations...")
         self.sidebar_search_input.setClearButtonEnabled(True)
         self.sidebar_search_input.textChanged.connect(lambda _: self.refresh_history_sidebar())
+        self.sidebar_search_input.installEventFilter(self)
+        self.sidebar_search_input.hide()
         ps_l.addWidget(self.sidebar_search_input)
 
         self.project_tree = QTreeWidget()
@@ -270,20 +291,13 @@ class MainWindow(QWidget):
         center_layout.setContentsMargins(0, 0, 0, 0)
         center_layout.setSpacing(0)
 
-        # Top Bar
+        # Top Bar (cleaner header — hamburger now lives in the sidebar)
         top_bar = QFrame()
         top_bar.setObjectName("topBar")
         top_bar.setFixedHeight(46)
         tb_l = QHBoxLayout(top_bar)
-        tb_l.setContentsMargins(12, 6, 12, 6)
+        tb_l.setContentsMargins(14, 6, 12, 6)
         tb_l.setSpacing(10)
-
-        self.sidebar_btn = QPushButton("☰")
-        self.sidebar_btn.setObjectName("iconBtn")
-        self.sidebar_btn.setToolTip("Toggle Sidebar")
-        self.sidebar_btn.setFixedSize(32, 32)
-        self.sidebar_btn.clicked.connect(self._toggle_sidebar)
-        tb_l.addWidget(self.sidebar_btn)
 
         self.breadcrumb_lbl = QLabel("Home")
         self.breadcrumb_lbl.setStyleSheet("font-size: 10.5pt; font-weight: 600; color: #F4F3FA; background: transparent;")
@@ -307,6 +321,12 @@ class MainWindow(QWidget):
         self.jobs_btn.setToolTip("Open Generation Center (active, completed, and failed media jobs)")
         self.jobs_btn.clicked.connect(self.open_generation_center)
         tb_l.addWidget(self.jobs_btn)
+
+        self.macros_btn = QPushButton("⌘ Macros")
+        self.macros_btn.setObjectName("cmdTriggerBtn")
+        self.macros_btn.setToolTip("Run enabled quick macros")
+        self.macros_btn.clicked.connect(self._show_macros_menu)
+        tb_l.addWidget(self.macros_btn)
 
         self.inspector_btn = QPushButton("◫")
         self.inspector_btn.setObjectName("iconBtn")
@@ -408,13 +428,15 @@ class MainWindow(QWidget):
         self.home_ws.model_btn.setText(self._active_model_label())
         self.home_ws.navigate_requested.connect(self.navigate_to)
         self.home_ws.prompt_submitted.connect(self._send_from_home)
-        self.home_ws.mic_requested.connect(self.on_mic_clicked)
+        self.home_ws.mic_requested.connect(self.on_speak_from_home)
         self.home_ws.attach_requested.connect(self.attach_file)
         self.home_ws.plus_menu_requested.connect(self._open_plus_menu)
         self.home_ws.think_toggled.connect(self._set_thinking_enabled)
         self.home_ws.mode_cleared.connect(lambda: self._set_chat_mode("chat"))
         self.home_ws.model_menu_requested.connect(self._show_model_menu)
         self.home_ws.quick_action_requested.connect(self._handle_quick_action)
+        self.home_ws.incognito_toggled.connect(self._toggle_incognito_mode)
+        self.home_ws.new_chat_requested.connect(self._start_new_chat_from_home)
         QShortcut(QKeySequence("Ctrl+U"), self, activated=self.attach_file)
         self.main_stack.addWidget(self.home_ws)
 
@@ -671,13 +693,18 @@ class MainWindow(QWidget):
         self.runs_ws.cancel_requested.connect(self.cancel_processing)
         self.main_stack.addWidget(self.runs_ws)
 
-        # 8: Settings
+        # 8: Settings (Unified)
         self.settings_ws = SettingsWorkspace(self.controller, self)
-        self.settings_ws.open_full_settings_requested.connect(self.open_settings)
+        self.settings_ws.settings_applied.connect(self._on_unified_settings_applied)
         self.settings_ws.profile_saved.connect(self._refresh_profile_ui)
+        self.settings_ws.macros_changed.connect(self._register_macro_shortcuts)
+        self.settings_ws.macro_triggered.connect(self._execute_macro_action)
         self.main_stack.addWidget(self.settings_ws)
 
-        self._page_keys = [k for k, _, _ in self.NAV_ITEMS]
+        self._macro_shortcuts: list[QShortcut] = []
+        self._register_macro_shortcuts()
+
+        self._page_keys = list(self._STACK_KEYS)
 
     # ------------------------
     # Navigation, Layout & Persistence
@@ -687,9 +714,14 @@ class MainWindow(QWidget):
             return
         idx = self._page_keys.index(key)
         self.main_stack.setCurrentIndex(idx)
-        btn, _, label = self._nav_buttons[key]
-        btn.setChecked(True)
-        self.breadcrumb_lbl.setText(label)
+        if key in self._nav_buttons:
+            btn, _, label = self._nav_buttons[key]
+            btn.setChecked(True)
+            self.breadcrumb_lbl.setText(label)
+        else:
+            if "home" in self._nav_buttons:
+                self._nav_buttons["home"][0].setChecked(True)
+            self.breadcrumb_lbl.setText("Chat")
         if key == "chat":
             self._update_chat_breadcrumb()
         self._settings_store.setValue("last_workspace", key)
@@ -704,10 +736,49 @@ class MainWindow(QWidget):
         elif key == "evolution":
             self.evolution_ws.refresh()
 
+    def _set_sidebar_compact(self, compact: bool):
+        self._sidebar_compact = compact
+        if compact:
+            self.sidebar.setFixedWidth(58)
+            self.brand_logo.setVisible(False)
+            self.brand_title.setVisible(False)
+            self.proj_section.setVisible(False)
+            for _k, (btn, icon, _lbl) in self._nav_buttons.items():
+                btn.setText(icon)
+        else:
+            self.sidebar.setFixedWidth(226)
+            self.brand_logo.setVisible(True)
+            self.brand_title.setVisible(True)
+            self.proj_section.setVisible(True)
+            for _k, (btn, icon, lbl) in self._nav_buttons.items():
+                btn.setText(f"{icon}  {lbl}")
+
     def _toggle_sidebar(self):
-        vis = not self.sidebar.isVisible()
-        self._sidebar_user_hidden = not vis
-        self.sidebar.setVisible(vis)
+        self._sidebar_user_hidden = not self._sidebar_compact
+        self._set_sidebar_compact(self._sidebar_user_hidden)
+
+    def _toggle_sidebar_search(self):
+        if self.sidebar_search_input.isVisible():
+            self._collapse_sidebar_search(clear=False)
+        else:
+            self.sidebar_search_input.show()
+            self.sidebar_search_input.setFocus()
+
+    def _collapse_sidebar_search(self, clear: bool = False):
+        if clear:
+            self.sidebar_search_input.clear()
+        if not self.sidebar_search_input.text().strip():
+            self.sidebar_search_input.hide()
+
+    def eventFilter(self, obj, event):
+        if obj is getattr(self, "sidebar_search_input", None):
+            from PyQt6.QtCore import QEvent
+            if event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+                self._collapse_sidebar_search(clear=True)
+                return True
+            if event.type() == QEvent.Type.FocusOut:
+                QTimer.singleShot(120, lambda: self._collapse_sidebar_search(clear=False))
+        return super().eventFilter(obj, event)
 
     def _toggle_inspector(self):
         vis = not self.right_inspector.isVisible()
@@ -727,21 +798,9 @@ class MainWindow(QWidget):
 
     def _apply_responsive_layout(self):
         w = self.width()
-        should_compact = w < 720
+        should_compact = (w < 720) or self._sidebar_user_hidden
         if should_compact != self._sidebar_compact:
-            self._sidebar_compact = should_compact
-            if should_compact:
-                self.sidebar.setFixedWidth(58)
-                self.brand_title.setVisible(False)
-                self.proj_section.setVisible(False)
-                for _k, (btn, icon, _lbl) in self._nav_buttons.items():
-                    btn.setText(icon)
-            else:
-                self.sidebar.setFixedWidth(226)
-                self.brand_title.setVisible(True)
-                self.proj_section.setVisible(True)
-                for _k, (btn, icon, lbl) in self._nav_buttons.items():
-                    btn.setText(f"{icon}  {lbl}")
+            self._set_sidebar_compact(should_compact)
 
         show_cmd = w >= 540
         if self.cmd_btn.isVisible() != show_cmd:
@@ -856,27 +915,121 @@ class MainWindow(QWidget):
         self._set_status(f"Model: {model or 'Auto (Split-Brain)'}")
 
     def _init_tray(self):
+        if getattr(self, "tray", None) is not None:
+            return
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            self.tray = None
+            return
         self.tray = QSystemTrayIcon(self)
         self.tray.setIcon(create_luna_icon(64))
         self.tray.setToolTip("Luna Assistant (Alt+Space)")
 
         menu = QMenu(self)
-        toggle_action = QAction("Show / Hide Luna", self)
-        toggle_action.triggered.connect(self.toggle_visibility)
-        quit_action = QAction("Quit", self)
-        quit_action.triggered.connect(QApplication.instance().quit)
+        open_act = QAction("Open Luna", self)
+        open_act.triggered.connect(self.restore_from_tray)
+        new_chat_act = QAction("Start New Chat", self)
+        new_chat_act.triggered.connect(self._tray_start_new_chat)
+        voice_chat_act = QAction("Start Voice Chat", self)
+        voice_chat_act.triggered.connect(self._tray_start_voice_chat)
+        self.tray_wake_action = QAction("Disable Wake Word Detection", self)
+        self.tray_wake_action.triggered.connect(self._tray_toggle_wake_word)
+        settings_act = QAction("Settings", self)
+        settings_act.triggered.connect(self._tray_open_settings)
+        quit_act = QAction("Exit Luna", self)
+        quit_act.triggered.connect(self.exit_application)
 
-        menu.addAction(toggle_action)
+        menu.addAction(open_act)
+        menu.addAction(new_chat_act)
+        menu.addAction(voice_chat_act)
+        menu.addAction(self.tray_wake_action)
+        menu.addAction(settings_act)
         menu.addSeparator()
-        menu.addAction(quit_action)
+        menu.addAction(quit_act)
+        menu.aboutToShow.connect(self._update_tray_state)
 
         self.tray.setContextMenu(menu)
-        self.tray.activated.connect(
-            lambda reason: self.toggle_visibility()
-            if reason == QSystemTrayIcon.ActivationReason.Trigger
-            else None
-        )
+        self.tray.activated.connect(self._on_tray_activated)
+        self._update_tray_state()
         self.tray.show()
+
+    def _on_tray_activated(self, reason):
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self.restore_from_tray()
+
+    def _update_tray_state(self):
+        wake_active = False
+        if hasattr(self, "wake_worker"):
+            wake_active = bool(
+                getattr(self, "_wake_cfg", None)
+                and self._wake_cfg.enabled
+                and not getattr(self.wake_worker, "_paused", False)
+            )
+        if hasattr(self, "tray_wake_action"):
+            self.tray_wake_action.setText(
+                "Disable Wake Word Detection" if wake_active else "Enable Wake Word Detection"
+            )
+        if getattr(self, "tray", None) is not None:
+            if self._active_voice_conversation:
+                state_txt = "Voice Active"
+            elif wake_active:
+                state_txt = "Wake Word Listening"
+            elif self._in_tray_mode():
+                state_txt = "Running in Background"
+            else:
+                state_txt = "Ready"
+            self.tray.setToolTip(f"Luna Assistant • {state_txt} (Alt+Space)")
+
+    def _tray_start_new_chat(self):
+        self.restore_from_tray()
+        self._start_new_chat_from_home()
+
+    def _tray_start_voice_chat(self):
+        self.restore_from_tray()
+        self.on_speak_from_home()
+
+    def _tray_toggle_wake_word(self):
+        if not hasattr(self, "wake_worker"):
+            return
+        paused = getattr(self.wake_worker, "_paused", False)
+        if paused:
+            if getattr(self, "_wake_cfg", None) is not None:
+                self._wake_cfg.enabled = True
+            self.wake_worker.resume()
+            self._set_status("Wake Word Listening")
+        else:
+            self.wake_worker.pause()
+            self._set_status("Wake Word Paused")
+        self._update_tray_state()
+
+    def _tray_open_settings(self):
+        self.restore_from_tray()
+        self.open_settings()
+
+    def restore_from_tray(self):
+        self._active_voice_conversation = False
+        self.pill.hide()
+        if hasattr(self, "wake_worker"):
+            self.wake_worker.pause()
+        self.showNormal()
+        self.activateWindow()
+        self.raise_()
+        if hasattr(self, "input"):
+            self.input.setFocus()
+        self._set_status("Idle")
+        self._update_tray_state()
+
+    def start_minimized(self):
+        """Initialize in background without displaying the main window."""
+        if not QSystemTrayIcon.isSystemTrayAvailable() or getattr(self, "tray", None) is None:
+            self.showMinimized()
+            return
+        self.hide()
+        if hasattr(self, "wake_worker") and getattr(self, "_wake_cfg", None) and self._wake_cfg.enabled:
+            self.wake_worker.resume()
+        self._update_tray_state()
 
     def _in_tray_mode(self) -> bool:
         return not self.isVisible() or self.isMinimized()
@@ -884,32 +1037,73 @@ class MainWindow(QWidget):
     def toggle_visibility(self):
         if self.isVisible() and not self.isMinimized():
             self.hide()
-            if not self._active_voice_conversation:
+            if not self._active_voice_conversation and getattr(self, "_wake_cfg", None) and self._wake_cfg.enabled:
                 self.wake_worker.resume()
+            self._update_tray_state()
         else:
-            self._active_voice_conversation = False
-            self.pill.hide()
-            self.wake_worker.pause()
-            self.showNormal()
-            self.activateWindow()
-            self.raise_()
-            self.input.setFocus()
-            self._set_status("Idle")
+            self.restore_from_tray()
+
+    def exit_application(self):
+        """Perform an explicit full shutdown of Luna and its background services."""
+        if self._exiting:
+            return
+        self._exiting = True
+        try:
+            self._flush_window_size()
+        except Exception:
+            pass
+        for timer_name in ("_scheduler_timer", "_companion_timer", "_resize_save_timer", "_responsive_timer"):
+            t = getattr(self, timer_name, None)
+            if t is not None:
+                try:
+                    t.stop()
+                except Exception:
+                    pass
+        if hasattr(self, "reminder_worker"):
+            try:
+                self.reminder_worker.stop()
+            except Exception:
+                pass
+        if hasattr(self, "wake_worker"):
+            try:
+                self.wake_worker.stop()
+            except Exception:
+                pass
+        if hasattr(self, "controller") and getattr(self.controller, "tts", None) is not None:
+            try:
+                self.controller.tts.stop()
+            except Exception:
+                pass
+        if getattr(self, "tray", None) is not None:
+            try:
+                self.tray.hide()
+            except Exception:
+                pass
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     def closeEvent(self, event):
-        if not self.settings_ws.tray_chk.isChecked():
-            QApplication.instance().quit()
+        if self._exiting:
+            event.accept()
+            return
+        tray_available = QSystemTrayIcon.isSystemTrayAvailable() and getattr(self, "tray", None) is not None
+        if not self.settings_ws.tray_chk.isChecked() or not tray_available:
+            event.accept()
+            self.exit_application()
             return
         event.ignore()
         self.hide()
-        if not self._active_voice_conversation:
+        if not self._active_voice_conversation and getattr(self, "_wake_cfg", None) and self._wake_cfg.enabled:
             self.wake_worker.resume()
-        self.tray.showMessage(
-            "Luna",
-            "Running in tray. Say 'Luna' to talk or press Alt+Space.",
-            QSystemTrayIcon.MessageIcon.Information,
-            2500,
-        )
+        self._update_tray_state()
+        if self.settings_ws.notif_chk.isChecked() and self.tray is not None:
+            self.tray.showMessage(
+                "Luna",
+                "Running in tray. Say 'Luna' to talk or press Alt+Space.",
+                QSystemTrayIcon.MessageIcon.Information,
+                2500,
+            )
 
     # ------------------------
     # Projects & Conversations Tree
@@ -1231,7 +1425,14 @@ class MainWindow(QWidget):
     # ------------------------
     # Cross-Workspace Launchers
     # ------------------------
+    def _start_new_chat_from_home(self):
+        self.start_new_chat()
+        self.navigate_to("chat")
+        self.input.setFocus()
+
     def _send_from_home(self, text: str):
+        if self.controller.manager.history or self.chat_layout.count() > 1:
+            self.start_new_chat()
         self.navigate_to("chat")
         self.input.setPlainText(text)
         self.handle_text()
@@ -1309,44 +1510,109 @@ class MainWindow(QWidget):
     # Settings & Notifications
     # ------------------------
     def open_settings(self, initial_tab: int = 0):
-        voice, device, use_cloning, voice_sample = self.controller.get_voice_settings()
-        dlg = SettingsDialog(
-            voice,
-            device,
-            use_cloning=use_cloning,
-            voice_sample=voice_sample,
-            memory_store=self.controller.manager.memory_store,
-            parent=self,
+        section_map = {
+            0: "Voice & Audio",
+            1: "User Profile",
+            2: "Integrations & Accounts",
+            3: "Integrations & Accounts",
+        }
+        self.navigate_to("settings")
+        if hasattr(self.settings_ws, "select_section"):
+            self.settings_ws.select_section(section_map.get(initial_tab, "General"))
+
+    def _on_unified_settings_applied(self, vals: dict):
+        self.controller.apply_settings(
+            vals["voice_choice"],
+            vals["device"],
+            vals["conversation_model"],
+            stt_language=vals.get("stt_language"),
+            wake_word_config=vals.get("wake_word_config"),
         )
-        if 0 <= initial_tab < dlg.tabs.count():
-            dlg.tabs.setCurrentIndex(initial_tab)
-        if dlg.exec():
-            vals = dlg.get_values()
-            self.controller.apply_settings(
-                vals["voice_choice"],
-                vals["device"],
-                vals["conversation_model"],
-                stt_language=vals.get("stt_language"),
-                wake_word_config=vals.get("wake_word_config"),
+        if vals.get("wake_word_config") is not None:
+            self._wake_cfg = vals["wake_word_config"]
+            self.wake_worker.reload_config(self._wake_cfg)
+            if self._wake_cfg.enabled and not self._active_voice_conversation:
+                self.wake_worker.resume()
+            elif not self._wake_cfg.enabled:
+                self.wake_worker.pause()
+        if hasattr(self, "voice_stage_ws"):
+            self.voice_stage_ws.set_voice_profile_name(
+                self.controller.get_voice_settings()[0].replace("profile:", "")
             )
-            if vals.get("wake_word_config") is not None:
-                self._wake_cfg = vals["wake_word_config"]
-                self.wake_worker.reload_config(self._wake_cfg)
-                if self._wake_cfg.enabled and not self._active_voice_conversation:
-                    self.wake_worker.resume()
-                elif not self._wake_cfg.enabled:
-                    self.wake_worker.pause()
+        self._refresh_profile_ui()
+        lbl = self._active_model_label()
+        self.model_selector_btn.setText(lbl)
+        self.chat_model_top_btn.setText(lbl)
+        self.home_ws.model_btn.setText(lbl)
+        self.download_tab.sync_settings_from_store()
+        self._set_status("Settings saved")
+
+    def _register_macro_shortcuts(self):
+        from ui.components.macros import load_macros
+        for sc in getattr(self, "_macro_shortcuts", []):
+            sc.setEnabled(False)
+            sc.deleteLater()
+        self._macro_shortcuts = []
+        for m in load_macros():
+            if m.enabled and m.shortcut:
+                sc = QShortcut(QKeySequence(m.shortcut), self)
+                sc.activated.connect(lambda aid=m.action_id: self._execute_macro_action(aid))
+                self._macro_shortcuts.append(sc)
+
+    def _show_macros_menu(self):
+        from ui.components.macros import load_macros
+        menu = QMenu(self)
+        enabled = [m for m in load_macros() if m.enabled]
+        if not enabled:
+            act = menu.addAction("No enabled macros — configure in Settings")
+            act.triggered.connect(lambda: self.open_settings() or self.settings_ws.select_section("Shortcuts & Macros"))
+        else:
+            for m in enabled:
+                txt = f"{m.label}  ({m.shortcut})" if m.shortcut else m.label
+                act = menu.addAction(txt)
+                act.triggered.connect(lambda _, aid=m.action_id: self._execute_macro_action(aid))
+            menu.addSeparator()
+            cfg = menu.addAction("Configure Macros...")
+            cfg.triggered.connect(lambda: (self.navigate_to("settings"), self.settings_ws.select_section("Shortcuts & Macros")))
+        menu.exec(self.macros_btn.mapToGlobal(self.macros_btn.rect().bottomLeft()))
+
+    def _execute_macro_action(self, action_id: str):
+        if action_id == "start_voice_chat":
+            self._enter_voice_mode()
+        elif action_id == "return_to_text_chat":
+            if self.is_voice_mode_active():
+                self._exit_voice_mode()
+            else:
+                self.navigate_to("chat")
+        elif action_id == "toggle_voice_playback":
             if hasattr(self, "voice_stage_ws"):
-                self.voice_stage_ws.set_voice_profile_name(
-                    self.controller.get_voice_settings()[0].replace("profile:", "")
-                )
-            self._refresh_profile_ui()
-            lbl = self._active_model_label()
-            self.model_selector_btn.setText(lbl)
-            self.chat_model_top_btn.setText(lbl)
-            self.home_ws.model_btn.setText(lbl)
-            self.download_tab.sync_settings_from_store()
-            self._set_status("Settings saved")
+                self.voice_stage_ws.mute_btn.click()
+        elif action_id == "toggle_listening":
+            if self._active_voice_conversation:
+                self._exit_voice_mode()
+            else:
+                self._enter_voice_mode()
+        elif action_id == "switch_conversation_mode":
+            self._toggle_voice_mode()
+        elif action_id == "switch_model":
+            self._show_model_menu(self.model_selector_btn)
+        elif action_id == "start_temporary_chat":
+            self._toggle_incognito_mode(not self.controller.manager.incognito)
+        elif action_id == "start_new_chat":
+            self._start_new_chat_from_home()
+        elif action_id == "open_settings":
+            self.open_settings()
+        elif action_id == "toggle_captions":
+            if hasattr(self, "voice_stage_ws"):
+                self.voice_stage_ws.cc_btn.click()
+        elif action_id == "toggle_wake_word":
+            if hasattr(self, "wake_worker"):
+                if getattr(self.wake_worker, "_paused", False):
+                    self.wake_worker.resume()
+                    self._set_status("Wake Word On")
+                else:
+                    self.wake_worker.pause()
+                    self._set_status("Wake Word Paused")
 
     def _on_timer_finished(self, msg: str):
         self.add_message(msg, False)
@@ -1440,13 +1706,17 @@ class MainWindow(QWidget):
         self._play_wake_chime()
         self.handle_voice(initial_audio=initial_audio)
 
-    def on_mic_clicked(self):
-        if self._active_voice_conversation:
+    def on_speak_from_home(self):
+        if self._active_voice_conversation or self.is_voice_mode_active():
             return
-        self.navigate_to("chat")
-        self._active_voice_conversation = True
-        self._silence_streak = 0
-        self.handle_voice()
+        if self.controller.manager.history or self.chat_layout.count() > 1:
+            self.start_new_chat()
+        self._enter_voice_mode()
+
+    def on_mic_clicked(self):
+        if self._active_voice_conversation or self.is_voice_mode_active():
+            return
+        self._enter_voice_mode()
 
     # ------------------------
     # Typing Bubble & File Attach
@@ -1482,11 +1752,20 @@ class MainWindow(QWidget):
 
     def _toggle_incognito_mode(self, checked: bool):
         self.controller.manager.set_incognito(checked)
+        for btn in (self.incognito_btn, self.home_ws.incognito_btn):
+            if btn.isChecked() != checked:
+                btn.blockSignals(True)
+                btn.setChecked(checked)
+                btn.blockSignals(False)
+        self.home_ws.set_incognito_active(checked)
         self.start_new_chat()
         if checked:
             self.welcome_sub.setText("Temporary Chat active — messages won't be saved to history or memory.")
+            self._set_status("Temporary Chat")
         else:
             self.welcome_sub.setText("Link a project folder or ask Luna to run a task.")
+            self._set_status("Idle")
+        self._update_chat_breadcrumb()
 
     def _export_session(self, sid: str, title: str, fmt: str):
         safe = "".join(c if c.isalnum() or c in ("-", "_", " ") else "_" for c in (title or "chat")).strip() or "chat"

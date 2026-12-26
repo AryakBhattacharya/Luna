@@ -11,7 +11,10 @@ import time
 from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
-import onnxruntime as ort
+try:
+    import onnxruntime as ort
+except Exception:
+    ort = None
 
 from audio.audio_capture import (
     FRAME_SAMPLES_80MS,
@@ -267,6 +270,9 @@ class SharedBackboneKWS:
         self._initialized = False
 
     def initialize(self, aliases: List[WakeWordAliasConfig]) -> List[WakeWordAliasConfig]:
+        if ort is None:
+            logger.warning("onnxruntime unavailable; openWakeWord backend disabled.")
+            return []
         with self._lock:
             if not self._initialized:
                 from openwakeword.utils import AudioFeatures

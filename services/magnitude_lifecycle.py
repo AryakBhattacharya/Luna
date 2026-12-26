@@ -9,6 +9,9 @@ import sys
 
 import httpx
 
+from utils.logger import get_logger
+
+_log = get_logger("magnitude")
 _MAGNITUDE_HEALTH_URL = "http://127.0.0.1:10100/inference/v1/models"
 _proc: subprocess.Popen | None = None
 _atexit_registered = False
@@ -55,7 +58,7 @@ def ensure_magnitude_running() -> bool:
 
     exe = find_magnitude_exe()
     if not exe:
-        print("[magnitude] CLI not found; skipping auto-start.")
+        _log.info("Magnitude CLI not found; skipping auto-start.")
         return False
 
     kwargs: dict = {
@@ -74,10 +77,10 @@ def ensure_magnitude_running() -> bool:
         if not _atexit_registered:
             atexit.register(stop_magnitude_service)
             _atexit_registered = True
-        print(f"[magnitude] Started `magnitude serve` (PID {_proc.pid}).")
+        _log.info("Started `magnitude serve` (PID %s).", _proc.pid)
         return True
     except Exception as exc:
-        print(f"[magnitude] Failed to start `magnitude serve`: {exc}")
+        _log.error("Failed to start `magnitude serve`: %s", exc)
         _proc = None
         return False
 

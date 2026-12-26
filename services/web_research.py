@@ -13,6 +13,13 @@ from urllib.parse import urlparse
 
 import httpx
 
+from utils.cache_manager import get_cache, make_cache_key
+from utils.logger import get_logger
+
+_log = get_logger("web_research")
+_PAGE_CACHE_TTL = 1800
+_SEARCH_CACHE_TTL = 900
+
 
 _SKIP_TAGS = {"script", "style", "noscript", "svg", "nav", "footer", "aside", "iframe"}
 _BLOCK_TAGS = {"p", "div", "section", "article", "h1", "h2", "h3", "h4", "li", "tr", "br"}
@@ -106,6 +113,16 @@ def fetch_web_page(url: str, max_chars: int = 12000, timeout: float = 10.0) -> W
     if not _is_safe_public_url(target):
         return WebPageResult(url=target, error="Invalid or non-public URL.")
 
+    cache = get_cache()
+    cache_key = make_cache_key("page", target, int(max_chars))
+    cached = cache.get("web_page", cache_key)
+    if isinstance(cached, dict) and cached.get("text"):
+        return WebPageResult(
+            url=cached.get("url", target),
+            title=cached.get("title", ""),
+            text=cached.get("text", ""),
+        )
+
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -120,10 +137,20 @@ def fetch_web_page(url: str, max_chars: int = 12000, timeout: float = 10.0) -> W
         ctype = (resp.headers.get("content-type") or "").lower()
         if "text/plain" in ctype or "application/json" in ctype:
             txt = resp.text[:max_chars]
-            return WebPageResult(url=str(resp.url), title=str(resp.url), text=txt)
-        title, text = extract_readable_html(resp.text, max_chars=max_chars)
-        return WebPageResult(url=str(resp.url), title=title or str(resp.url), text=text)
+            result = WebPageResult(url=str(resp.url), title=str(resp.url), text=txt)
+        else:
+            title, text = extract_readable_html(resp.text, max_chars=max_chars)
+            result = WebPageResult(url=str(resp.url), title=title or str(resp.url), text=text)
+        if result.text.strip():
+            cache.set(
+                "web_page",
+                cache_key,
+                {"url": result.url, "title": result.title, "text": result.text},
+                ttl_seconds=_PAGE_CACHE_TTL,
+            )
+        return result
     except Exception as exc:
+        _log.warning("Web page fetch failed (%s): %s", target, exc)
         return WebPageResult(url=target, error=f"Fetch failed: {exc}")
 
 
@@ -132,6 +159,12 @@ def search_web_sources(query: str, max_results: int = 5) -> List[dict]:
     q = (query or "").strip()
     if not q:
         return []
+    cache = get_cache()
+    cache_key = make_cache_key("search", q.lower(), int(max_results))
+    cached = cache.get("web_search", cache_key)
+    if isinstance(cached, list):
+        return cached
+
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
     }
@@ -157,8 +190,10 @@ def search_web_sources(query: str, max_results: int = 5) -> List[dict]:
                     sources.append({"title": title or href, "url": href})
                 if len(sources) >= max_results:
                     break
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.warning("Web search failed (%s): %s", q, exc)
+    if sources:
+        cache.set("web_search", cache_key, sources, ttl_seconds=_SEARCH_CACHE_TTL)
     return sources
 
 

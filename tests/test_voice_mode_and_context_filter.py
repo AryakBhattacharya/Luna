@@ -601,6 +601,220 @@ class TestVoiceModeAndContextFilter(unittest.TestCase):
             finally:
                 win.close()
 
+    def test_phase1_to_4_consolidation_voice_xtts_evolution_and_macros(self):
+        import os
+        import tempfile
+        import time
+        from audio.tts import AUDITION_SAMPLE_TEXT, TextToSpeech, _resolve_local_xtts_dir
+        from engine.evolution_dashboard_service import EvolutionDashboardService
+        from ui.components.evolution_dashboard import EvolutionDashboardWorkspace
+        from ui.components.macros import MacroDefinition, find_shortcut_conflict
+        from ui.components.settings_dialog import VoiceProfileSelector
+        from ui.main_window import MainWindow
+
+        # Phase 1 & 3: Navigation, Hamburger, Search, Home Incognito, Unified Settings, Speak to Luna & Orb
+        self.assertNotIn("chat", [k for k, _, _ in MainWindow.NAV_ITEMS])
+        self.assertIn("Wait, really? That's actually fascinating.", AUDITION_SAMPLE_TEXT)
+
+        mock_ctrl = MagicMock()
+        mock_ctrl.audio_analyzer = AudioAnalyzer()
+        mock_ctrl.get_voice_settings.return_value = ("profile:Default", "cpu", False, "")
+        mock_ctrl.get_session_model.return_value = None
+        mock_ctrl.is_voice_ready.return_value = True
+        mock_ctrl.manager = MagicMock()
+        mock_ctrl.manager.list_sessions.return_value = []
+        mock_ctrl.manager.current_session_id = "s1"
+        mock_ctrl.manager.history = [{"role": "user", "content": "existing chat"}]
+        mock_ctrl.manager.incognito = False
+        mock_ctrl.manager.llm.get_active_model.return_value = None
+        mock_ctrl.manager.active_workspace = ""
+        mock_ctrl.manager.memory_store = MemoryStore(":memory:")
+
+        with patch("ui.main_window.UIController", return_value=mock_ctrl), \
+             patch("ui.main_window.WakeWordWorker"):
+            win = MainWindow()
+            try:
+                # Hamburger lives in sidebar and toggles compact mode without hiding itself
+                self.assertIs(win.sidebar_btn.parentWidget(), win.sidebar)
+                win._toggle_sidebar()
+                self.assertTrue(win._sidebar_compact)
+                self.assertFalse(win.sidebar.isHidden())
+                win._toggle_sidebar()
+                self.assertFalse(win._sidebar_compact)
+
+                # Collapsible search
+                self.assertTrue(win.sidebar_search_input.isHidden())
+                win._toggle_sidebar_search()
+                self.assertFalse(win.sidebar_search_input.isHidden())
+                win._collapse_sidebar_search(clear=True)
+                self.assertTrue(win.sidebar_search_input.isHidden())
+
+                # Home Temporary Chat syncs with Chat Temporary Chat
+                win.home_ws.incognito_btn.setChecked(True)
+                self.assertTrue(win.incognito_btn.isChecked())
+                mock_ctrl.manager.set_incognito.assert_called_with(True)
+                win.home_ws.incognito_btn.setChecked(False)
+
+                # Unified Settings (12 sections, no separate popup)
+                self.assertEqual(len(win.settings_ws._sections), 12)
+                win.open_settings(initial_tab=2)
+                self.assertEqual(win.main_stack.currentIndex(), win._page_keys.index("settings"))
+
+                # Speak to Luna from Home creates fresh chat and opens Voice Orb
+                win.start_new_chat = MagicMock()
+                win.handle_voice = MagicMock()
+                win.on_speak_from_home()
+                win.start_new_chat.assert_called_once()
+                self.assertTrue(win.is_voice_mode_active())
+                self.assertTrue(win.voice_stage_ws.orb._timer.isActive())
+                win._exit_voice_mode()
+
+                # Mic from existing chat stays in current chat and opens Voice Orb
+                win.start_new_chat.reset_mock()
+                win.on_mic_clicked()
+                win.start_new_chat.assert_not_called()
+                self.assertTrue(win.is_voice_mode_active())
+                win._exit_voice_mode()
+
+                # Macros execute existing actions and conflict check catches duplicates
+                macros = [
+                    MacroDefinition("start_voice_chat", "Start Voice Chat", "Ctrl+Shift+V", True),
+                    MacroDefinition("toggle_captions", "Toggle Captions", "Ctrl+Shift+C", True),
+                ]
+                self.assertEqual(find_shortcut_conflict(macros, "toggle_captions", "Ctrl+Shift+V"), "Start Voice Chat")
+                win._execute_macro_action("start_voice_chat")
+                self.assertTrue(win.is_voice_mode_active())
+                win._execute_macro_action("return_to_text_chat")
+                self.assertFalse(win.is_voice_mode_active())
+            finally:
+                win.close()
+
+        # Phase 2: VoiceProfileSelector non-mutating audition & XTTS local cache resolution
+        from audio.voice_profiles import VoiceProfileManager
+        import numpy as np
+        vm = VoiceProfileManager()
+        sel = VoiceProfileSelector(vm)
+        for p in vm.list_profiles():
+            sel.addItem(p.name, f"profile:{p.id}")
+        initial_data = sel.currentData()
+        real_tts = TextToSpeech(profile_manager=vm)
+        sel._tts = real_tts
+        with patch.object(real_tts, "_synthesize_to_pcm", return_value=(np.zeros(160, dtype=np.float32), 24000)) as mock_synth, \
+             patch.object(real_tts, "_play_pcm_interruptible") as mock_play:
+            ok = real_tts.audition_profile("edge_ava")
+            self.assertTrue(ok)
+            import time as _t
+            for _ in range(30):
+                if mock_play.called:
+                    break
+                _t.sleep(0.05)
+            # Full multi-sentence AUDITION_SAMPLE_TEXT produces >1 synthesized segment (not just "Wait, really?")
+            self.assertGreater(mock_synth.call_count, 1)
+            all_spoken = " ".join(c.args[0].text for c in mock_synth.call_args_list)
+            self.assertIn("rest of the story", all_spoken)
+        self.assertEqual(sel.currentData(), initial_data)
+        sel.stop_audition()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            xtts_dir = os.path.join(tmpdir, "tts_models--multilingual--multi-dataset--xtts_v2")
+            os.makedirs(xtts_dir, exist_ok=True)
+            open(os.path.join(xtts_dir, "model.pth"), "w").close()
+            open(os.path.join(xtts_dir, "config.json"), "w").close()
+            with patch.dict(os.environ, {"TTS_HOME": tmpdir}):
+                self.assertEqual(_resolve_local_xtts_dir(), xtts_dir)
+
+        # Phase 4: Evolution event completion lifecycle
+        cm = self._build_seeded_manager()
+        ev_ok = cm._build_interaction_event("hello", "Hi there.", "conversation")
+        self.assertTrue(ev_ok["interaction_completed"])
+        self.assertEqual(ev_ok["status"], "completed")
+
+        ev_int = cm._build_interaction_event("wait", "Sure...", "conversation", interrupted=True)
+        self.assertFalse(ev_int["interaction_completed"])
+        self.assertEqual(ev_int["status"], "interrupted")
+
+        import json
+        with tempfile.TemporaryDirectory() as ev_dir:
+            ev_path = os.path.join(ev_dir, "interaction_log.json")
+            with open(ev_path, "w", encoding="utf-8") as f:
+                json.dump([ev_ok, ev_int], f)
+            cm.event_logger = MagicMock()
+            cm.event_logger.log_path = ev_path
+            svc = EvolutionDashboardService(cm)
+            snap = svc.get_snapshot()
+            self.assertEqual(snap.history_series[0]["completed"], True)
+            self.assertEqual(snap.history_series[1]["completed"], False)
+            dash = EvolutionDashboardWorkspace(svc)
+            self.assertIn("status=interrupted, completed=False", dash.events_lbl.text())
+
+    def test_edge_tts_2d_pcm_pyttsx3_audition_and_accounts_visibility(self):
+        """Edge TTS 2D PCM chunks concatenate cleanly, pyttsx3_local auditions, and Accounts/Profile tabs are visible."""
+        import time as _t
+        import numpy as np
+        from types import SimpleNamespace
+        from PyQt6.QtWidgets import QApplication
+        from audio.tts import TextToSpeech, _SHARED_AUDITION_PCM_CACHE
+        from audio.voice_profiles import VoiceProfileManager
+        from ui.components.workspaces import SettingsWorkspace
+
+        _app = QApplication.instance() or QApplication([])
+        vm = VoiceProfileManager()
+        tts = TextToSpeech(profile_manager=vm)
+        _SHARED_AUDITION_PCM_CACHE.clear()
+
+        # Simulate 2D (N, 1) PCM returned by PyAV in _try_edge_tts across multiple segments
+        states_edge = []
+        with patch.object(tts, "_synthesize_to_pcm", return_value=(np.zeros((160, 1), dtype=np.float32), 24000)), \
+             patch.object(tts, "_play_pcm_interruptible") as mock_play:
+            self.assertTrue(tts.audition_profile("edge_ava", on_state=states_edge.append))
+            for _ in range(40):
+                if "idle" in states_edge or "error" in states_edge:
+                    break
+                _t.sleep(0.05)
+            self.assertTrue(mock_play.called)
+        self.assertEqual(states_edge, ["loading", "playing", "idle"])
+
+        # pyttsx3_local audition uses _try_pyttsx3_pcm and reaches playing -> idle
+        states_pyttsx = []
+        with patch.object(tts, "_try_pyttsx3_pcm", return_value=(np.zeros(160, dtype=np.float32), 22050)) as mock_px, \
+             patch.object(tts, "_play_pcm_interruptible") as mock_play_px:
+            self.assertTrue(tts.audition_profile("pyttsx3_local", on_state=states_pyttsx.append))
+            for _ in range(40):
+                if "idle" in states_pyttsx or "error" in states_pyttsx:
+                    break
+                _t.sleep(0.05)
+            self.assertTrue(mock_px.called)
+            self.assertTrue(mock_play_px.called)
+        self.assertEqual(states_pyttsx, ["loading", "playing", "idle"])
+
+        # SettingsWorkspace Integrations & Accounts (page 6) and User Profile (page 5) must be visible
+        ms = SimpleNamespace(
+            get_profile=lambda: {},
+            get_all_facts=lambda: [],
+            get_facts_detailed=lambda: [],
+            update_profile=lambda u: None,
+        )
+        ctrl = SimpleNamespace(
+            manager=SimpleNamespace(memory_store=ms),
+            tts=tts,
+            get_voice_settings=lambda: ("profile:edge_ava", None, True, ""),
+        )
+        sw = SettingsWorkspace(ctrl)
+        sw.resize(1000, 700)
+        sw.show()
+        sw.sub_stack.setCurrentIndex(6)
+        _app.processEvents()
+        self.assertTrue(sw._dlg.google_tab.isVisible())
+        self.assertTrue(sw._dlg.media_tab.isVisible())
+        self.assertGreater(sw._dlg.google_tab.height(), 0)
+        self.assertGreater(sw._dlg.media_tab.height(), 0)
+
+        sw.sub_stack.setCurrentIndex(5)
+        _app.processEvents()
+        self.assertTrue(sw._dlg.profile_tab.isVisible())
+        self.assertGreater(sw._dlg.profile_tab.height(), 0)
+        sw.close()
+
 
 if __name__ == "__main__":
     unittest.main()

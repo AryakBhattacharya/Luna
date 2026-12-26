@@ -1,15 +1,60 @@
 import datetime
 import os
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, QSize, QRectF, pyqtSignal
+from PyQt6.QtGui import QColor, QKeySequence, QPainter
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame,
+    QAbstractButton, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame,
     QScrollArea, QLineEdit, QPlainTextEdit, QGridLayout, QStackedWidget,
     QCheckBox, QComboBox, QProgressBar, QTextEdit, QFileDialog, QInputDialog,
-    QSizePolicy, QButtonGroup
+    QSizePolicy, QButtonGroup, QKeySequenceEdit, QMessageBox
 )
 
 from ui.components.luna_logo import LunaLogoWidget
 from ui.components.mic_button import MicButton
+
+
+class ToggleSwitch(QAbstractButton):
+    """Discord-style pill toggle switch with Lunar Violet accent and disabled state."""
+
+    def __init__(self, checked: bool = False, parent=None):
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setChecked(checked)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedSize(44, 24)
+
+    def sizeHint(self) -> QSize:
+        return QSize(44, 24)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0)
+        enabled = self.isEnabled()
+        checked = self.isChecked()
+
+        if not enabled:
+            track = QColor("#232636")
+            border = QColor("#2E3245")
+            thumb = QColor("#6E7285")
+        elif checked:
+            track = QColor("#7C5CFF")
+            border = QColor("#9F85FF")
+            thumb = QColor("#FFFFFF")
+        else:
+            track = QColor("#181A27")
+            border = QColor("#3A3E52")
+            thumb = QColor("#E5E7EB")
+
+        p.setPen(border)
+        p.setBrush(track)
+        p.drawRoundedRect(r, r.height() / 2.0, r.height() / 2.0)
+
+        d = self.height() - 6.0
+        x = (self.width() - d - 3.0) if checked else 3.0
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(thumb)
+        p.drawEllipse(QRectF(x, 3.0, d, d))
 
 
 def _make_scroll_page(inner_widget: QWidget) -> QScrollArea:
@@ -61,6 +106,8 @@ class HomeWorkspace(QWidget):
     mode_cleared = pyqtSignal()
     model_menu_requested = pyqtSignal(object)
     quick_action_requested = pyqtSignal(str)
+    incognito_toggled = pyqtSignal(bool)
+    new_chat_requested = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -126,6 +173,19 @@ class HomeWorkspace(QWidget):
         self.model_btn.clicked.connect(lambda: self.model_menu_requested.emit(self.model_btn))
         bar.addWidget(self.model_btn)
 
+        self.new_chat_btn = QPushButton("+ New Chat")
+        self.new_chat_btn.setObjectName("secondaryBtn")
+        self.new_chat_btn.setToolTip("Start a fresh conversation")
+        self.new_chat_btn.clicked.connect(self.new_chat_requested.emit)
+        bar.addWidget(self.new_chat_btn)
+
+        self.incognito_btn = QPushButton("🕶 Temporary")
+        self.incognito_btn.setObjectName("pillTabBtn")
+        self.incognito_btn.setCheckable(True)
+        self.incognito_btn.setToolTip("Temporary Chat: conversations are not saved to memory or history")
+        self.incognito_btn.toggled.connect(self.incognito_toggled.emit)
+        bar.addWidget(self.incognito_btn)
+
         self.mode_pill_btn = QPushButton("")
         self.mode_pill_btn.setObjectName("modePillBtn")
         self.mode_pill_btn.setToolTip("Click to return to normal chat")
@@ -161,12 +221,12 @@ class HomeWorkspace(QWidget):
         composer_wrap.addStretch(1)
         layout.addLayout(composer_wrap)
 
-        # 4 Launch Cards (Chat, Agents, Workflows, Research)
+        # 4 Launch Cards (New Chat, Agents, Workflows, Research)
         self.cards_grid = QGridLayout()
         self.cards_grid.setSpacing(12)
         self._launch_cards = []
         specs = [
-            ("chat", "💬", "Chat", "Get answers, create, and solve tasks"),
+            ("new_chat", "💬", "New Chat", "Start a fresh conversation with Luna"),
             ("agents", "🤖", "Agents", "Autonomous AI for complex goals"),
             ("workflows", "⚡", "Workflows", "Chain tools and tasks with AI"),
             ("research", "🔎", "Research", "Deep research with sources"),
@@ -175,7 +235,10 @@ class HomeWorkspace(QWidget):
             card = QFrame()
             card.setObjectName("launchCard")
             card.setCursor(Qt.CursorShape.PointingHandCursor)
-            card.mousePressEvent = lambda _e, t=target: self.navigate_requested.emit(t)
+            if target == "new_chat":
+                card.mousePressEvent = lambda _e: self.new_chat_requested.emit()
+            else:
+                card.mousePressEvent = lambda _e, t=target: self.navigate_requested.emit(t)
             cl = QVBoxLayout(card)
             cl.setContentsMargins(14, 14, 14, 14)
             cl.setSpacing(6)
@@ -239,6 +302,14 @@ class HomeWorkspace(QWidget):
         w = self.width()
         cols = 4 if w >= 720 else (2 if w >= 420 else 1)
         self._relayout_cards(cols)
+
+    def set_incognito_active(self, active: bool):
+        if active:
+            self.sub_lbl.setText("🕶 Temporary Chat active — messages won't be saved to history or memory.")
+            self.sub_lbl.setStyleSheet("font-size: 10pt; color: #C4B5FD; font-weight: 600;")
+        else:
+            self.sub_lbl.setText("What would you like to build, explore or automate today?")
+            self.sub_lbl.setStyleSheet("font-size: 10pt; color: #A6A8BC;")
 
     def update_greeting(self, name: str = ""):
         hour = datetime.datetime.now().hour
@@ -1148,14 +1219,30 @@ class RunsWorkspace(QWidget):
 
 
 class SettingsWorkspace(QWidget):
-    """09 Settings workspace matching Screen 09 with sub-navigation and full SettingsDialog link."""
+    """09 Unified Settings workspace consolidating General, AI, Voice, Wake Word, Profile, Integrations & Macros."""
 
     open_full_settings_requested = pyqtSignal(int)
+    settings_applied = pyqtSignal(dict)
     profile_saved = pyqtSignal()
+    macros_changed = pyqtSignal()
+    macro_triggered = pyqtSignal(str)
 
     def __init__(self, controller, parent=None):
         super().__init__(parent)
         self.controller = controller
+        from ui.components.settings_dialog import SettingsDialog
+
+        voice, device, use_cloning, voice_sample = self.controller.get_voice_settings()
+        self._dlg = SettingsDialog(
+            voice,
+            device,
+            use_cloning=use_cloning,
+            voice_sample=voice_sample,
+            memory_store=self.controller.manager.memory_store,
+            embedded=True,
+            parent=self,
+        )
+
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
 
@@ -1164,34 +1251,46 @@ class SettingsWorkspace(QWidget):
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(14)
 
-        hdr, full_btn = _page_header(
+        hdr, save_btn = _page_header(
             "Settings",
-            "Customize Luna to fit your workflow.",
-            "Advanced Settings...",
+            "Unified configuration for Luna's models, voice, wake word, profile, accounts, and shortcuts.",
+            "Save Settings",
         )
-        full_btn.clicked.connect(lambda: self.open_full_settings_requested.emit(0))
+        save_btn.clicked.connect(self.save_settings)
         layout.addLayout(hdr)
 
         body = QHBoxLayout()
         body.setSpacing(16)
 
-        # Left sub-nav
+        # Left sub-nav (12 unified categories)
         nav_col = QVBoxLayout()
         nav_col.setSpacing(4)
         self._nav_group = QButtonGroup(self)
         self._sections = [
-            "General", "Models", "Appearance", "Shortcuts",
-            "Integrations", "Data & Privacy", "About"
+            "General",
+            "Models & AI",
+            "Voice & Audio",
+            "Wake Word Detection",
+            "Conversation & Memory",
+            "User Profile",
+            "Integrations & Accounts",
+            "Appearance & Interface",
+            "Data & Privacy",
+            "Shortcuts & Macros",
+            "Advanced Configuration",
+            "About",
         ]
+        self._section_buttons: dict[str, QPushButton] = {}
         for idx, sec in enumerate(self._sections):
             b = QPushButton(sec)
             b.setObjectName("sidebarNavBtn")
             b.setCheckable(True)
-            b.setMinimumWidth(140)
+            b.setMinimumWidth(165)
             if idx == 0:
                 b.setChecked(True)
             b.clicked.connect(lambda _, i=idx: self.sub_stack.setCurrentIndex(i))
             self._nav_group.addButton(b)
+            self._section_buttons[sec] = b
             nav_col.addWidget(b)
         nav_col.addStretch()
         body.addLayout(nav_col)
@@ -1201,23 +1300,93 @@ class SettingsWorkspace(QWidget):
         body.addWidget(self.sub_stack, 1)
         layout.addLayout(body, 1)
 
-        # 0: General
+        # 0: General (Discord-style desktop behavior settings)
+        from services.app_lifecycle import (
+            is_windows_startup_enabled,
+            load_general_settings,
+            set_windows_startup,
+        )
+
+        gen_cfg = load_general_settings()
+        # Reconcile OS startup state if registry was modified externally
+        if os.name == "nt":
+            os_startup = is_windows_startup_enabled()
+            if os_startup != gen_cfg["auto_start"]:
+                gen_cfg["auto_start"] = os_startup
+
         gen = QFrame()
         gen.setObjectName("lunaPanel")
         gl = QVBoxLayout(gen)
-        gl.setContentsMargins(18, 16, 18, 16)
-        gl.setSpacing(12)
-        g_title = QLabel("General  •  App Behavior")
-        g_title.setStyleSheet("font-size: 12pt; font-weight: 700; color: #F4F3FA; background: transparent;")
+        gl.setContentsMargins(22, 20, 22, 20)
+        gl.setSpacing(18)
+
+        g_title = QLabel("General")
+        g_title.setStyleSheet("font-size: 13pt; font-weight: 700; color: #F4F3FA; background: transparent;")
         gl.addWidget(g_title)
 
-        self.tray_chk = QCheckBox("Run in background (system tray on close)")
-        self.tray_chk.setChecked(True)
-        gl.addWidget(self.tray_chk)
+        def _make_toggle_row(title: str, desc: str, switch: ToggleSwitch):
+            row_w = QWidget()
+            row_w.setStyleSheet("background: transparent;")
+            rl = QHBoxLayout(row_w)
+            rl.setContentsMargins(0, 2, 0, 2)
+            rl.setSpacing(16)
+            txt_col = QVBoxLayout()
+            txt_col.setContentsMargins(0, 0, 0, 0)
+            txt_col.setSpacing(3)
+            t_lbl = QLabel(title)
+            t_lbl.setWordWrap(True)
+            t_lbl.setStyleSheet("font-size: 10pt; font-weight: 600; color: #F4F3FA; background: transparent;")
+            txt_col.addWidget(t_lbl)
+            d_lbl = QLabel(desc)
+            d_lbl.setWordWrap(True)
+            d_lbl.setStyleSheet("font-size: 8.5pt; color: #9CA3AF; background: transparent;")
+            txt_col.addWidget(d_lbl)
+            rl.addLayout(txt_col, 1)
+            rl.addWidget(switch, 0, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight)
+            return row_w, t_lbl, d_lbl
 
-        self.notif_chk = QCheckBox("Show proactive calendar & timer notifications")
-        self.notif_chk.setChecked(True)
-        gl.addWidget(self.notif_chk)
+        self.auto_start_switch = ToggleSwitch(gen_cfg["auto_start"])
+        row1, _, _ = _make_toggle_row(
+            "Automatically open Luna when your computer starts.",
+            "Register Luna with Windows startup so it launches automatically on sign-in.",
+            self.auto_start_switch,
+        )
+        gl.addWidget(row1)
+
+        self.start_minimized_switch = ToggleSwitch(gen_cfg["start_minimized"])
+        row2, self._start_min_title_lbl, self._start_min_desc_lbl = _make_toggle_row(
+            "Start Luna minimized",
+            "Start Luna in the background, out of your way.",
+            self.start_minimized_switch,
+        )
+        gl.addWidget(row2)
+
+        self.tray_chk = ToggleSwitch(gen_cfg["minimize_to_tray"])
+        row3, _, _ = _make_toggle_row(
+            "Minimize Luna to System Tray",
+            "Clicking X minimizes Luna instead of closing it completely.",
+            self.tray_chk,
+        )
+        gl.addWidget(row3)
+
+        self.general_status_lbl = QLabel("")
+        self.general_status_lbl.setWordWrap(True)
+        self.general_status_lbl.setStyleSheet("font-size: 8.5pt; color: #FCA5A5; background: transparent;")
+        self.general_status_lbl.hide()
+        gl.addWidget(self.general_status_lbl)
+
+        div = QFrame()
+        div.setFrameShape(QFrame.Shape.HLine)
+        div.setStyleSheet("background-color: #232638; max-height: 1px;")
+        gl.addWidget(div)
+
+        self.notif_chk = ToggleSwitch(gen_cfg["show_notifications"])
+        row4, _, _ = _make_toggle_row(
+            "Show proactive calendar & timer notifications",
+            "Display desktop toast alerts for reminders, timers, and scheduled tasks.",
+            self.notif_chk,
+        )
+        gl.addWidget(row4)
 
         prof_row = QHBoxLayout()
         prof_row.addWidget(QLabel("Display Name:"))
@@ -1233,54 +1402,156 @@ class SettingsWorkspace(QWidget):
         gl.addStretch()
         self.sub_stack.addWidget(gen)
 
-        # 1: Models
-        mod_p = self._info_panel(
-            "Models & Routing",
-            "Configure default conversation model, local Ollama vs cloud Gemini routing, and voice settings.",
-            "Open Model & Voice Settings",
-            lambda: self.open_full_settings_requested.emit(0),
+        self._sync_general_dependencies()
+        self.auto_start_switch.toggled.connect(self._on_auto_start_toggled)
+        self.start_minimized_switch.toggled.connect(self._on_start_minimized_toggled)
+        self.tray_chk.toggled.connect(self._on_minimize_to_tray_toggled)
+        self.notif_chk.toggled.connect(self._on_notifications_toggled)
+
+        # 1: Models & AI
+        mod_p = QFrame()
+        mod_p.setObjectName("lunaPanel")
+        ml = QVBoxLayout(mod_p)
+        ml.setContentsMargins(18, 16, 18, 16)
+        ml.setSpacing(12)
+        mt = QLabel("Models & AI  •  Conversation & Routing")
+        mt.setStyleSheet("font-size: 12pt; font-weight: 700; color: #F4F3FA; background: transparent;")
+        ml.addWidget(mt)
+        ml.addWidget(QLabel("Default Conversation Model:"))
+        ml.addWidget(self._dlg.model_combo)
+        m_note = QLabel(
+            "Auto (Split-Brain) routes open conversation to local Magnitude and fast factual/tool tasks to Gemini."
         )
+        m_note.setWordWrap(True)
+        m_note.setStyleSheet("color: #A6A8BC; background: transparent;")
+        ml.addWidget(m_note)
+        ml.addStretch()
         self.sub_stack.addWidget(mod_p)
 
-        # 2: Appearance
+        # 2: Voice & Audio
+        voice_p = QFrame()
+        voice_p.setObjectName("lunaPanel")
+        vl = QVBoxLayout(voice_p)
+        vl.setContentsMargins(18, 16, 18, 16)
+        vl.setSpacing(12)
+        vt = QLabel("Voice & Audio  •  TTS Profile, Microphone & STT")
+        vt.setStyleSheet("font-size: 12pt; font-weight: 700; color: #F4F3FA; background: transparent;")
+        vl.addWidget(vt)
+        vl.addWidget(self._dlg.voice_tab)
+        self._dlg.voice_tab.show()
+        vl.addStretch()
+        self.sub_stack.addWidget(voice_p)
+
+        # 3: Wake Word Detection
+        ww_p = QFrame()
+        ww_p.setObjectName("lunaPanel")
+        wwl = QVBoxLayout(ww_p)
+        wwl.setContentsMargins(18, 16, 18, 16)
+        wwl.setSpacing(12)
+        wwl.addWidget(self._dlg.ww_group)
+        wwl.addWidget(self._dlg.alias_group)
+        self._dlg.ww_group.show()
+        self._dlg.alias_group.show()
+        wwl.addStretch()
+        self.sub_stack.addWidget(_make_scroll_page(ww_p))
+
+        # 4: Conversation & Memory
+        mem_p = self._info_panel(
+            "Conversation & Memory",
+            "Luna uses relevance-filtered long-term memory and per-session context.\n"
+            "Temporary (Incognito) conversations are never persisted to history or memory.",
+        )
+        self.sub_stack.addWidget(mem_p)
+
+        # 5: User Profile
+        self.sub_stack.addWidget(self._dlg.profile_tab)
+        self._dlg.profile_tab.show()
+
+        # 6: Integrations & Accounts
+        int_p = QWidget()
+        il = QVBoxLayout(int_p)
+        il.setContentsMargins(0, 0, 0, 0)
+        il.setSpacing(12)
+        self._dlg.media_tab.setMinimumHeight(420)
+        il.addWidget(self._dlg.google_tab)
+        il.addWidget(self._dlg.media_tab)
+        self._dlg.google_tab.show()
+        self._dlg.media_tab.show()
+        il.addStretch()
+        self.sub_stack.addWidget(_make_scroll_page(int_p))
+
+        # 7: Appearance & Interface
         app_p = self._info_panel(
-            "Appearance",
+            "Appearance & Interface",
             "Theme: Lunar Violet & Midnight Black (#080A12 / #A78BFA).\n"
-            "Adaptive layout automatically collapses the sidebar at narrow window widths.",
+            "Adaptive layout collapses the sidebar at narrow widths and remembers your window size.",
         )
         self.sub_stack.addWidget(app_p)
 
-        # 3: Shortcuts
-        sc_p = self._info_panel(
-            "Keyboard Shortcuts",
-            "• Ctrl+K — Command Palette\n"
-            "• Ctrl+N — New Conversation\n"
-            "• Ctrl+Shift+N — Link New Project\n"
-            "• Ctrl+, — Open Settings\n"
-            "• Alt+Space — Global Show / Hide Luna\n"
-            "• Esc — Stop Speaking / Close Overlay",
-        )
-        self.sub_stack.addWidget(sc_p)
-
-        # 4: Integrations
-        int_p = self._info_panel(
-            "Integrations",
-            "Manage Google Account (Gmail, Calendar, Drive, Tasks) and Media Downloader cookies.",
-            "Manage Connected Accounts",
-            lambda: self.open_full_settings_requested.emit(2),
-        )
-        self.sub_stack.addWidget(int_p)
-
-        # 5: Data & Privacy
+        # 8: Data & Privacy
         dp_p = self._info_panel(
             "Data & Privacy",
-            "Conversation history, linked project directories, and memory facts are stored locally on your machine.",
-            "Manage User Profile & Memory",
-            lambda: self.open_full_settings_requested.emit(1),
+            "Conversation history, linked project directories, and memory facts are stored locally on your machine.\n"
+            "Use Temporary Chat from Home or Chat for off-the-record sessions.",
         )
         self.sub_stack.addWidget(dp_p)
 
-        # 6: About
+        # 9: Shortcuts & Macros
+        from ui.components.macros import load_macros
+        self._macros = load_macros()
+        self._macro_rows: dict[str, tuple[QCheckBox, QKeySequenceEdit]] = {}
+        self.macros_container = QFrame()
+        self.macros_container.setObjectName("lunaPanel")
+        self.macros_layout = QVBoxLayout(self.macros_container)
+        self.macros_layout.setContentsMargins(18, 16, 18, 16)
+        self.macros_layout.setSpacing(10)
+        sc_title = QLabel("Shortcuts & Macros")
+        sc_title.setStyleSheet("font-size: 12pt; font-weight: 700; color: #F4F3FA; background: transparent;")
+        self.macros_layout.addWidget(sc_title)
+        self.macros_info_lbl = QLabel(
+            "Built-in shortcuts: Ctrl+K (Command Palette) • Ctrl+N (New Chat) • "
+            "Ctrl+Shift+N (Link Project) • Ctrl+, (Settings) • Alt+Space (Show/Hide Luna)"
+        )
+        self.macros_info_lbl.setWordWrap(True)
+        self.macros_info_lbl.setStyleSheet("color: #A6A8BC; font-size: 8.5pt; background: transparent;")
+        self.macros_layout.addWidget(self.macros_info_lbl)
+
+        for m in self._macros:
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            chk = QCheckBox(m.label)
+            chk.setChecked(m.enabled)
+            chk.toggled.connect(lambda checked, aid=m.action_id: self._on_macro_toggled(aid, checked))
+            row.addWidget(chk, 1)
+
+            seq_edit = QKeySequenceEdit(QKeySequence(m.shortcut) if m.shortcut else QKeySequence())
+            seq_edit.setMaximumWidth(150)
+            seq_edit.keySequenceChanged.connect(lambda seq, aid=m.action_id: self._on_macro_shortcut_changed(aid, seq))
+            row.addWidget(seq_edit)
+
+            run_btn = QPushButton("Run")
+            run_btn.setObjectName("secondaryBtn")
+            run_btn.setFixedWidth(54)
+            run_btn.clicked.connect(lambda _, aid=m.action_id: self.macro_triggered.emit(aid))
+            row.addWidget(run_btn)
+
+            self._macro_rows[m.action_id] = (chk, seq_edit)
+            self.macros_layout.addLayout(row)
+
+        self.macros_layout.addStretch()
+        self.sub_stack.addWidget(_make_scroll_page(self.macros_container))
+
+        # 10: Advanced Configuration
+        from utils.paths import get_config_path
+        adv_p = self._info_panel(
+            "Advanced Configuration",
+            f"Model Config: {get_config_path('config/model_config.json')}\n"
+            f"Voice Profiles: {get_config_path('config/voice_profiles.json')}\n"
+            "All advanced voice, wake-word, model, and account settings are now unified in these sections.",
+        )
+        self.sub_stack.addWidget(adv_p)
+
+        # 11: About
         about_w = QFrame()
         about_w.setObjectName("lunaPanel")
         al = QVBoxLayout(about_w)
@@ -1298,6 +1569,67 @@ class SettingsWorkspace(QWidget):
         self.sub_stack.addWidget(about_w)
 
         outer.addWidget(_make_scroll_page(content))
+
+    def _on_macro_toggled(self, action_id: str, checked: bool):
+        from ui.components.macros import find_shortcut_conflict, save_macros
+
+        target = next((m for m in self._macros if m.action_id == action_id), None)
+        if target is None:
+            return
+        if checked and target.shortcut:
+            conflict = find_shortcut_conflict(self._macros, action_id, target.shortcut)
+            if conflict:
+                chk, _ = self._macro_rows[action_id]
+                chk.blockSignals(True)
+                chk.setChecked(False)
+                chk.blockSignals(False)
+                QMessageBox.warning(
+                    self,
+                    "Shortcut Conflict",
+                    f"'{target.shortcut}' is already assigned to '{conflict}'. Change one shortcut first.",
+                )
+                return
+        target.enabled = bool(checked)
+        save_macros(self._macros)
+        self.macros_changed.emit()
+
+    def _on_macro_shortcut_changed(self, action_id: str, seq: QKeySequence):
+        from ui.components.macros import find_shortcut_conflict, normalize_shortcut, save_macros
+
+        target = next((m for m in self._macros if m.action_id == action_id), None)
+        if target is None:
+            return
+        cand = normalize_shortcut(seq.toString())
+        if target.enabled and cand:
+            conflict = find_shortcut_conflict(self._macros, action_id, cand)
+            if conflict:
+                _, seq_edit = self._macro_rows[action_id]
+                seq_edit.blockSignals(True)
+                seq_edit.setKeySequence(QKeySequence(target.shortcut) if target.shortcut else QKeySequence())
+                seq_edit.blockSignals(False)
+                QMessageBox.warning(
+                    self,
+                    "Shortcut Conflict",
+                    f"'{cand}' is already assigned to '{conflict}'.",
+                )
+                return
+        target.shortcut = cand
+        save_macros(self._macros)
+        self.macros_changed.emit()
+
+    def select_section(self, name: str):
+        if name in self._sections:
+            idx = self._sections.index(name)
+            self.sub_stack.setCurrentIndex(idx)
+            btn = self._section_buttons.get(name)
+            if btn is not None:
+                btn.setChecked(True)
+
+    def save_settings(self):
+        self._dlg.save_all()
+        vals = self._dlg.get_values()
+        self.settings_applied.emit(vals)
+        self.profile_saved.emit()
 
     def _info_panel(self, title: str, body: str, btn_text: str = None, callback=None) -> QFrame:
         p = QFrame()
@@ -1319,6 +1651,72 @@ class SettingsWorkspace(QWidget):
             l.addWidget(btn)
         l.addStretch()
         return p
+
+    def _sync_general_dependencies(self):
+        dep_ok = self.auto_start_switch.isChecked()
+        self.start_minimized_switch.setEnabled(dep_ok)
+        self.start_minimized_switch.setCursor(
+            Qt.CursorShape.PointingHandCursor if dep_ok else Qt.CursorShape.ForbiddenCursor
+        )
+        if dep_ok:
+            self._start_min_title_lbl.setStyleSheet(
+                "font-size: 10pt; font-weight: 600; color: #F4F3FA; background: transparent;"
+            )
+            self._start_min_desc_lbl.setStyleSheet(
+                "font-size: 8.5pt; color: #9CA3AF; background: transparent;"
+            )
+        else:
+            self._start_min_title_lbl.setStyleSheet(
+                "font-size: 10pt; font-weight: 600; color: #6B7280; background: transparent;"
+            )
+            self._start_min_desc_lbl.setStyleSheet(
+                "font-size: 8.5pt; color: #525866; background: transparent;"
+            )
+
+    def _persist_general_settings(self):
+        from services.app_lifecycle import save_general_settings
+
+        save_general_settings(
+            {
+                "auto_start": self.auto_start_switch.isChecked(),
+                "start_minimized": self.start_minimized_switch.isChecked(),
+                "minimize_to_tray": self.tray_chk.isChecked(),
+                "show_notifications": self.notif_chk.isChecked(),
+            }
+        )
+
+    def _on_auto_start_toggled(self, checked: bool):
+        from services.app_lifecycle import set_windows_startup
+
+        ok, err = set_windows_startup(checked, minimized=self.start_minimized_switch.isChecked())
+        if not ok:
+            self.auto_start_switch.blockSignals(True)
+            self.auto_start_switch.setChecked(not checked)
+            self.auto_start_switch.blockSignals(False)
+            self.general_status_lbl.setText(f"Could not update Windows startup registration: {err}")
+            self.general_status_lbl.show()
+        else:
+            self.general_status_lbl.hide()
+            self._persist_general_settings()
+        self._sync_general_dependencies()
+
+    def _on_start_minimized_toggled(self, checked: bool):
+        from services.app_lifecycle import set_windows_startup
+
+        if self.auto_start_switch.isChecked():
+            ok, err = set_windows_startup(True, minimized=checked)
+            if not ok:
+                self.general_status_lbl.setText(f"Could not update startup command: {err}")
+                self.general_status_lbl.show()
+            else:
+                self.general_status_lbl.hide()
+        self._persist_general_settings()
+
+    def _on_minimize_to_tray_toggled(self, _checked: bool):
+        self._persist_general_settings()
+
+    def _on_notifications_toggled(self, _checked: bool):
+        self._persist_general_settings()
 
     def _save_profile_name(self):
         val = self.name_edit.text().strip()

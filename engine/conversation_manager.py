@@ -169,20 +169,28 @@ class ConversationManager:
         response_text: str,
         interaction_type: str,
         agent_result=None,
+        interrupted: bool = False,
+        cancelled: bool = False,
     ):
         event = self._build_interaction_event(
             user_input=user_input,
             response_text=response_text,
             interaction_type=interaction_type,
+            interrupted=interrupted,
+            cancelled=cancelled,
         )
         if agent_result is not None and agent_result.used_tools:
             # Reflect agent task reliability in EvolutionEngine
             event["directive_given"] = True
             if agent_result.cancelled or agent_result.had_errors:
                 event["action_completed"] = False
+                event["interaction_completed"] = False
+                event["status"] = "cancelled" if agent_result.cancelled else "error"
                 event["misjudgment_occurred"] = bool(agent_result.had_errors)
             else:
                 event["action_completed"] = True
+                event["interaction_completed"] = True
+                event["status"] = "completed"
                 event["insight_given"] = True
                 event["insight_acknowledged"] = True
 
@@ -844,7 +852,14 @@ class ConversationManager:
     # EVENT BUILDER
     # =========================================
 
-    def _build_interaction_event(self, user_input, response_text, interaction_type):
+    def _build_interaction_event(
+        self,
+        user_input,
+        response_text,
+        interaction_type,
+        interrupted: bool = False,
+        cancelled: bool = False,
+    ):
         lower_user = user_input.lower()
         lower_response = response_text.lower()
 
@@ -885,6 +900,14 @@ class ConversationManager:
                     action_completed = True
                     break
 
+        is_ok = bool(
+            (response_text or "").strip()
+            and not interrupted
+            and not cancelled
+            and not str(response_text).startswith("LLM unavailable")
+        )
+        status = "interrupted" if interrupted else ("cancelled" if cancelled else ("completed" if is_ok else "incomplete"))
+
         return {
             "timestamp": datetime.utcnow().isoformat(),
             "interaction_type": interaction_type,
@@ -894,6 +917,8 @@ class ConversationManager:
             "directive_given": directive_given,
             "directive_strength": directive_strength,
             "action_completed": action_completed,
+            "interaction_completed": is_ok,
+            "status": status,
             "completion_latency_seconds": 0,
             "user_resistance_level": 0.2,
             "insight_given": False,

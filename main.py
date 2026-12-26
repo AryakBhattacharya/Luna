@@ -1,29 +1,21 @@
 import ctypes
 from ctypes import wintypes
-import faulthandler
 import os
 import sys
 import traceback
 
-from utils.paths import app_data_path, is_frozen, resource_path
+from utils.logger import get_logger, setup_logging
+from utils.paths import PROJECT_ROOT, is_frozen, resource_path
 
 
-def _setup_frozen_logging():
-    """Ensure stdout/stderr and native faulthandler write to a log file when windowed."""
-    if not is_frozen():
-        return None
-    log_path = app_data_path("luna.log")
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    log_file = open(log_path, "w", encoding="utf-8", buffering=1)
-    if sys.stdout is None:
-        sys.stdout = log_file
-    if sys.stderr is None:
-        sys.stderr = log_file
-    faulthandler.enable(file=log_file)
-    return log_file
+if not is_frozen():
+    try:
+        os.chdir(PROJECT_ROOT)
+    except Exception:
+        pass
 
-
-_LOG_FILE = _setup_frozen_logging()
+setup_logging(capture_stdio=is_frozen() or sys.stdout is None or sys.stderr is None)
+_log = get_logger("main")
 
 # Load torch before PyQt6 on Windows to prevent c10.dll WinError 1114
 # when voice/STT (ctranslate2/faster_whisper) initializes later.
@@ -35,10 +27,14 @@ try:
     import torch  # noqa: F401
 except Exception:
     pass
+if is_frozen():
+    # Prevent onnxruntime_pybind11_state.pyd access violation in PyInstaller on Windows.
+    sys.modules.setdefault("onnxruntime", None)
 
 from PyQt6.QtCore import QAbstractNativeEventFilter
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import QApplication
+from services.app_lifecycle import SingleInstanceManager, load_general_settings
 from services.magnitude_lifecycle import ensure_magnitude_running, stop_magnitude_service
 from ui.main_window import MainWindow
 
@@ -65,16 +61,33 @@ class HotkeyFilter(QAbstractNativeEventFilter):
 
 
 def main():
-    ensure_magnitude_running()
+    _log.info("Creating QApplication")
     app = QApplication(sys.argv)
     app.setFont(QFont("Segoe UI", 10))
     app.setQuitOnLastWindowClosed(False)
 
+    instance_mgr = SingleInstanceManager()
+    if instance_mgr.try_notify_existing("ACTIVATE"):
+        _log.info("Existing Luna instance notified; exiting.")
+        sys.exit(0)
+
+    ensure_magnitude_running()
+
     with open(resource_path("ui/styles/themes.qss"), "r", encoding="utf-8") as f:
         app.setStyleSheet(f.read())
 
+    _log.info("Creating MainWindow")
     window = MainWindow()
-    window.show()
+    instance_mgr.activate_requested.connect(lambda _cmd: window.restore_from_tray())
+    instance_mgr.start_listening()
+
+    gen_cfg = load_general_settings()
+    if "--minimized" in sys.argv or gen_cfg.get("start_minimized", False):
+        _log.info("Starting minimized to tray")
+        window.start_minimized()
+    else:
+        _log.info("Showing MainWindow")
+        window.show()
 
     # Register Alt+Space global hotkey (MOD_ALT = 0x0001, VK_SPACE = 0x20)
     ctypes.windll.user32.RegisterHotKey(None, HotkeyFilter.HOTKEY_ID, 0x0001, 0x20)
@@ -84,6 +97,7 @@ def main():
     try:
         sys.exit(app.exec())
     finally:
+        instance_mgr.stop()
         ctypes.windll.user32.UnregisterHotKey(None, HotkeyFilter.HOTKEY_ID)
         stop_magnitude_service()
 
@@ -93,11 +107,7 @@ if __name__ == "__main__":
         main()
     except Exception:
         tb = traceback.format_exc()
-        if _LOG_FILE is not None:
-            _LOG_FILE.write(tb)
-            _LOG_FILE.flush()
-        else:
-            print(tb, file=sys.stderr)
+        _log.exception("Luna failed to start")
         ctypes.windll.user32.MessageBoxW(
             None,
             f"Luna failed to start:\n\n{tb[-800:]}",
