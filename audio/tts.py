@@ -343,8 +343,18 @@ class TextToSpeech:
 
     def _try_edge_tts(self, seg: PreparedSpeechSegment, out_mp3: str):
         voice_id = self.active_profile.voice_id if self.active_profile.engine == "edge_tts" else self.voice
-        if not voice_id or voice_id in ("default", "Starling", "Maddie"):
-            voice_id = "en-US-AvaNeural"
+        _fallback_voice_map = {
+            "af_heart": "en-US-AvaNeural",
+            "af_bella": "en-US-JennyNeural",
+            "af_nicole": "en-US-MichelleNeural",
+            "af_sarah": "en-US-AriaNeural",
+            "bf_emma": "en-GB-SoniaNeural",
+            "Maddie": "en-US-AriaNeural",
+            "Starling": "en-US-JennyNeural",
+            "default": "en-US-AvaNeural",
+        }
+        if not voice_id or voice_id in _fallback_voice_map:
+            voice_id = _fallback_voice_map.get(voice_id or "default", "en-US-AvaNeural")
         rate_str = f"{seg.rate_pct:+d}%"
         pitch_str = f"{seg.pitch_hz:+d}Hz"
 
@@ -581,10 +591,12 @@ class TextToSpeech:
                 if pcm is None:
                     # Synthesize for target profile without mutating active_profile
                     prev_prof = self.active_profile
+                    prev_voice = self.voice
                     prev_sample = self.voice_sample
                     prev_cloning = self.use_voice_cloning
                     try:
                         self.active_profile = prof
+                        self.voice = prof.voice_id or self.voice
                         self.use_voice_cloning = (prof.engine == "xtts_v2")
                         self.voice_sample = self._resolve_sample(prof.sample_path)
                         if prof.engine == "pyttsx3":
@@ -630,6 +642,7 @@ class TextToSpeech:
                                 _SHARED_AUDITION_PCM_CACHE[cache_key] = pcm
                     finally:
                         self.active_profile = prev_prof
+                        self.voice = prev_voice
                         self.voice_sample = prev_sample
                         self.use_voice_cloning = prev_cloning
 
