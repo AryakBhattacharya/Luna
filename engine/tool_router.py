@@ -516,8 +516,18 @@ class ToolRouter:
                 {
                     "url": it.url,
                     "is_video": it.is_video,
+                    "media_type": it.media_type,
                     "thumb_url": it.thumb_url,
                     "index": it.index,
+                    "media_id": it.media_id,
+                    "mime_type": it.mime_type,
+                    "extension": it.extension,
+                    "width": it.width,
+                    "height": it.height,
+                    "duration": it.duration,
+                    "resolution": it.resolution,
+                    "source_platform": it.source_platform,
+                    "post_id": it.post_id,
                 }
                 for it in res.items
             ],

@@ -434,6 +434,17 @@ class ChatBubble(QWidget):
                 )
                 tl.addWidget(badge, 0, 0, Qt.AlignmentFlag.AlignCenter)
 
+            res_txt = str(it.get("resolution") or "").strip()
+            type_tag = "VID" if is_v else "IMG"
+            meta_txt = f"{type_tag} · {res_txt}" if res_txt else type_tag
+            meta_lbl = QLabel(meta_txt)
+            meta_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            meta_lbl.setStyleSheet(
+                "background-color: rgba(14, 16, 24, 195); color: #E5E7EB; "
+                "border-radius: 6px; padding: 2px 6px; font-size: 7.5pt; font-weight: 600;"
+            )
+            tl.addWidget(meta_lbl, 0, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+
             dl_icon = QPushButton("")
             dl_icon.setIcon(_make_download_icon("#FFFFFF", 17))
             dl_icon.setIconSize(QSize(17, 17))

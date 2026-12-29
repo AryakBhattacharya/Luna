@@ -23,6 +23,25 @@ from services.media_auth import (
     find_chromium_browser,
     get_cookies_file,
 )
+from services.media_detectors import (
+    classify_threads_page_error,
+    deduplicate_candidates,
+    detect_html_media_candidates,
+    extension_from_mime,
+    extract_threads_post_id,
+    infer_extension_from_url,
+    infer_mime_from_extension,
+    is_avatar_or_ui_asset,
+    parse_threads_embedded_json,
+)
+from services.media_models import (
+    IMAGE_EXTENSIONS,
+    STREAMING_EXTENSIONS,
+    VIDEO_EXTENSIONS,
+    ExtractionDiagnostics,
+    MediaCandidate,
+    make_media_id,
+)
 
 
 DEFAULT_HEADERS = {
@@ -131,6 +150,7 @@ class DownloadResult:
     file_path: str = ""
     file_paths: list[str] = field(default_factory=list)
     error: str = ""
+    diagnostics: Optional[ExtractionDiagnostics] = None
 
     def __post_init__(self):
         if self.file_path and not self.file_paths:
@@ -145,6 +165,51 @@ class ExtractedMediaItem:
     is_video: bool = False
     thumb_url: str = ""
     index: int = 1
+    media_id: str = ""
+    media_type: str = ""
+    mime_type: Optional[str] = None
+    extension: Optional[str] = None
+    width: Optional[int] = None
+    height: Optional[int] = None
+    file_size: Optional[int] = None
+    duration: Optional[float] = None
+    resolution: Optional[str] = None
+    source_platform: str = "Web"
+    post_id: Optional[str] = None
+    authentication_required: bool = False
+    download_supported: bool = True
+
+    def __post_init__(self):
+        if not self.media_type:
+            self.media_type = "video" if self.is_video else "image"
+        else:
+            self.is_video = self.media_type == "video"
+        if not self.media_id and self.url:
+            self.media_id = make_media_id(self.url, self.media_type, self.index)
+        if not self.resolution and self.width and self.height:
+            self.resolution = f"{self.width}x{self.height}"
+
+    @classmethod
+    def from_candidate(cls, c: MediaCandidate) -> "ExtractedMediaItem":
+        return cls(
+            url=c.url,
+            is_video=c.is_video,
+            thumb_url=c.thumb_url,
+            index=c.index,
+            media_id=c.media_id,
+            media_type=c.media_type,
+            mime_type=c.mime_type,
+            extension=c.extension,
+            width=c.width,
+            height=c.height,
+            file_size=c.file_size,
+            duration=c.duration,
+            resolution=c.resolution,
+            source_platform=c.source_platform,
+            post_id=c.post_id,
+            authentication_required=c.authentication_required,
+            download_supported=c.download_supported,
+        )
 
 
 @dataclass
@@ -156,6 +221,7 @@ class ExtractionResult:
     title: str = ""
     items: list[ExtractedMediaItem] = field(default_factory=list)
     error: str = ""
+    diagnostics: Optional[ExtractionDiagnostics] = None
 
 
 def default_download_dir() -> str:
@@ -291,7 +357,8 @@ def resolve_media_url(url: str, timeout: float = 15.0) -> str:
         return strip_tracking_params(cleaned)
 
     try:
-        with httpx.Client(follow_redirects=True, timeout=timeout, headers=DEFAULT_HEADERS) as client:
+        cookies = _load_httpx_cookies_for_domain(cleaned)
+        with httpx.Client(follow_redirects=True, timeout=timeout, headers=DEFAULT_HEADERS, cookies=cookies or None) as client:
             resp = client.get(cleaned)
             final_url = str(resp.url)
             if is_share_or_short_url(final_url) or _is_generic_login_or_home(final_url):
@@ -408,95 +475,124 @@ def _extract_all_og_media(html_text: str) -> tuple[list[tuple[str, bool]], str]:
                 seen.add(u)
                 items.append((u, False))
 
-        return (
-            False,
-            f"Could not extract media from {platform}.",
-        ) if False else None
-
     return items, title
 
 
-def _extract_ig_story_media(body_text: str, story_user: str = "") -> tuple[list[ExtractedMediaItem], str]:
-    """Extract story slides (videos & images) from Instagram reels_media JSON."""
-    if not body_text:
-        return [], ""
-    for key in ('"reels_media":[', '"reels":{'):
-        idx = body_text.find(key)
-        if idx < 0:
-            continue
-        brace_or_arr = body_text.find("[" if key.endswith("[") else "{", idx)
-        if brace_or_arr < 0:
-            continue
-        try:
-            parsed, _ = json.JSONDecoder().raw_decode(body_text[brace_or_arr:])
-        except Exception:
-            continue
-        reels = parsed if isinstance(parsed, list) else list(parsed.values()) if isinstance(parsed, dict) else []
-        for reel in reels:
-            if not isinstance(reel, dict):
-                continue
-            uname = str((reel.get("user") or {}).get("username") or "").strip()
-            if story_user and uname and uname.lower() != story_user.lower():
-                continue
-            raw_items = reel.get("items") or []
-            out: list[ExtractedMediaItem] = []
-            for i, node in enumerate(raw_items, start=1):
-                if not isinstance(node, dict):
-                    continue
-                cands = (node.get("image_versions2") or {}).get("candidates") or []
-                thumb = ""
-                if cands:
-                    bi = max((c for c in cands if isinstance(c, dict) and c.get("url")), key=lambda c: int(c.get("width") or 0) * int(c.get("height") or 0), default=None)
-                    if bi:
-                        thumb = str(bi["url"]).strip()
-                vids = node.get("video_versions") or []
-                if vids:
-                    bv = max((v for v in vids if isinstance(v, dict) and v.get("url")), key=lambda v: int(v.get("width") or 0) * int(v.get("height") or 0), default=None)
-                    if bv:
-                        out.append(ExtractedMediaItem(url=str(bv["url"]).strip(), is_video=True, thumb_url=thumb, index=i))
-                        continue
-                if thumb:
-                    out.append(ExtractedMediaItem(url=thumb, is_video=False, thumb_url=thumb, index=i))
-            if out:
-                return out, f"{uname or story_user} - Story"
-    return [], ""
+def _detect_magic_extension(header_bytes: bytes) -> Optional[str]:
+    """Detect true image/video file extension from magic bytes."""
+    if not header_bytes:
+        return None
+    if header_bytes.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if header_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if header_bytes.startswith(b"GIF87a") or header_bytes.startswith(b"GIF89a"):
+        return ".gif"
+    if header_bytes.startswith(b"BM"):
+        return ".bmp"
+    if len(header_bytes) >= 12 and header_bytes[:4] == b"RIFF" and header_bytes[8:12] == b"WEBP":
+        return ".webp"
+    if len(header_bytes) >= 12 and header_bytes[4:8] == b"ftyp":
+        brand = header_bytes[8:12].lower()
+        if brand in (b"avif", b"avis"):
+            return ".avif"
+        if brand in (b"heic", b"heix", b"mif1"):
+            return ".heic"
+        if brand == b"qt  ":
+            return ".mov"
+        return ".mp4"
+    if header_bytes.startswith(b"\x1a\x45\xdf\xa3"):
+        return ".webm"
+    head_txt = header_bytes[:256].lstrip().lower()
+    if head_txt.startswith(b"<svg") or (head_txt.startswith(b"<?xml") and b"<svg" in head_txt):
+        return ".svg"
+    return None
 
 
-def _extract_ig_graphql_carousel_with_thumbs(body_text: str, shortcode: str = "") -> tuple[list[ExtractedMediaItem], str]:
-    """Same as _extract_ig_graphql_carousel but returns ExtractedMediaItem with video thumb_url."""
-    items, title = _extract_ig_graphql_carousel(body_text, shortcode=shortcode)
-    if not items:
-        return [], title
-    # Re-read thumbs from carousel_media if present
-    thumbs_map: dict[str, str] = {}
-    k = '"carousel_media":['
-    idx = body_text.find(k)
-    if idx >= 0:
+def _verify_downloaded_media(file_path: str, ext: str) -> None:
+    """Verify non-empty file and validate raster image integrity when Pillow is available."""
+    if not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
+        raise ValueError("Downloaded file is empty.")
+    if ext.lower() in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"):
         try:
-            arr, _ = json.JSONDecoder().raw_decode(body_text[idx + len(k) - 1:])
-            if isinstance(arr, list):
-                for node in arr:
-                    if not isinstance(node, dict):
-                        continue
-                    vids = node.get("video_versions") or []
-                    cands = (node.get("image_versions2") or {}).get("candidates") or []
-                    if vids and cands:
-                        bv = max((v for v in vids if isinstance(v, dict) and v.get("url")), key=lambda v: int(v.get("width") or 0) * int(v.get("height") or 0), default=None)
-                        bi = max((c for c in cands if isinstance(c, dict) and c.get("url")), key=lambda c: int(c.get("width") or 0) * int(c.get("height") or 0), default=None)
-                        if bv and bi:
-                            thumbs_map[str(bv["url"]).strip()] = str(bi["url"]).strip()
-        except Exception:
+            from PIL import Image
+            with Image.open(file_path) as img:
+                img.verify()
+        except ImportError:
             pass
-    out = [
-        ExtractedMediaItem(
-            url=u,
-            is_video=is_v,
-            thumb_url=thumbs_map.get(u, "" if is_v else u),
-            index=i,
-        )
-        for i, (u, is_v) in enumerate(items, start=1)
-    ]
-    return out, title
+        except Exception as exc:
+            try:
+                os.remove(file_path)
+            except OSError:
+                pass
+            raise ValueError(f"Downloaded image failed integrity check: {exc}") from exc
+
+
+def _download_streaming_manifest(
+    manifest_url: str,
+    output_dir: str,
+    title: str,
+    headers: Optional[dict[str, str]] = None,
+    on_progress: Optional[Callable[[float, str], None]] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
+) -> str:
+    """Download an HLS (.m3u8) or DASH (.mpd) stream to MP4 using ffmpeg or yt-dlp."""
+    os.makedirs(output_dir, exist_ok=True)
+    base_name = _sanitize_filename(title or "video")
+    target = os.path.join(output_dir, f"{base_name}.mp4")
+    counter = 1
+    while os.path.exists(target):
+        target = os.path.join(output_dir, f"{base_name} ({counter}).mp4")
+        counter += 1
+
+    ffmpeg_path = _find_ffmpeg()
+    if ffmpeg_path:
+        if on_progress:
+            on_progress(10.0, "Downloading stream segments...")
+        hdrs = headers or DEFAULT_HEADERS
+        ua = hdrs.get("User-Agent", DEFAULT_HEADERS["User-Agent"])
+        cmd = [
+            ffmpeg_path,
+            "-y",
+            "-user_agent", ua,
+            "-i", manifest_url,
+            "-c", "copy",
+            "-bsf:a", "aac_adtstoasc",
+            target,
+        ]
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        while proc.poll() is None:
+            if cancel_check and cancel_check():
+                proc.terminate()
+                raise DownloadCancelledError("Download cancelled by user.")
+            time.sleep(0.25)
+        if proc.returncode == 0 and os.path.exists(target) and os.path.getsize(target) > 0:
+            if on_progress:
+                on_progress(100.0, "Stream assembled.")
+            return target
+        if os.path.exists(target):
+            try:
+                os.remove(target)
+            except OSError:
+                pass
+
+    # Fallback to yt-dlp for manifest download
+    import yt_dlp
+    ydl_opts: dict = {
+        "outtmpl": target,
+        "quiet": True,
+        "no_warnings": True,
+        "http_headers": headers or DEFAULT_HEADERS,
+        "retries": 3,
+        "fragment_retries": 3,
+    }
+    if ffmpeg_path:
+        ydl_opts["ffmpeg_location"] = ffmpeg_path
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        ydl.download([manifest_url])
+    if os.path.exists(target) and os.path.getsize(target) > 0:
+        return target
+    raise ValueError(f"Failed to download streaming manifest: {manifest_url}")
 
 
 def _download_direct_file(
@@ -506,11 +602,17 @@ def _download_direct_file(
     default_ext: str,
     on_progress: Optional[Callable[[float, str], None]] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
+    headers: Optional[dict[str, str]] = None,
 ) -> str:
     os.makedirs(output_dir, exist_ok=True)
-    parsed_path = urlparse(media_url).path
-    ext = os.path.splitext(parsed_path)[1].lower()
-    if ext not in (".mp4", ".webm", ".mov", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".mp3", ".m4a"):
+    url_ext = infer_extension_from_url(media_url)
+    if url_ext in STREAMING_EXTENSIONS:
+        return _download_streaming_manifest(
+            media_url, output_dir, title, headers=headers, on_progress=on_progress, cancel_check=cancel_check
+        )
+
+    ext = url_ext or default_ext
+    if ext not in (IMAGE_EXTENSIONS | VIDEO_EXTENSIONS | {".mp3", ".m4a"}):
         ext = default_ext
 
     base_name = _sanitize_filename(title or "media")
@@ -520,24 +622,103 @@ def _download_direct_file(
         target = os.path.join(output_dir, f"{base_name} ({counter}){ext}")
         counter += 1
 
-    with httpx.Client(follow_redirects=True, timeout=60.0, headers=DEFAULT_HEADERS) as client:
-        with client.stream("GET", media_url) as resp:
-            resp.raise_for_status()
-            total = int(resp.headers.get("content-length") or 0)
-            downloaded = 0
-            with open(target, "wb") as f:
-                for chunk in resp.iter_bytes(chunk_size=65536):
-                    if cancel_check and cancel_check():
-                        raise DownloadCancelledError("Download cancelled by user.")
-                    if not chunk:
-                        continue
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    if on_progress and total > 0:
-                        pct = min(100.0, (downloaded / total) * 100.0)
-                        on_progress(pct, f"Downloading: {pct:.1f}%")
+    req_headers = dict(headers or DEFAULT_HEADERS)
+    last_exc: Optional[Exception] = None
+    for attempt in range(3):
+        try:
+            with httpx.Client(follow_redirects=True, timeout=60.0, headers=req_headers) as client:
+                with client.stream("GET", media_url) as resp:
+                    resp.raise_for_status()
+                    ctype = (resp.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+                    mime_ext = extension_from_mime(ctype)
+                    if mime_ext in STREAMING_EXTENSIONS:
+                        return _download_streaming_manifest(
+                            media_url, output_dir, title, headers=req_headers, on_progress=on_progress, cancel_check=cancel_check
+                        )
 
-    return target
+                    total = int(resp.headers.get("content-length") or 0)
+                    downloaded = 0
+                    first_chunk_checked = False
+                    detected_ext = mime_ext or ext
+
+                    with open(target, "wb") as f:
+                        for chunk in resp.iter_bytes(chunk_size=65536):
+                            if cancel_check and cancel_check():
+                                raise DownloadCancelledError("Download cancelled by user.")
+                            if not chunk:
+                                continue
+                            if not first_chunk_checked:
+                                first_chunk_checked = True
+                                magic_ext = _detect_magic_extension(chunk[:512])
+                                if magic_ext:
+                                    detected_ext = magic_ext
+                            f.write(chunk)
+                            downloaded += len(chunk)
+                            if on_progress and total > 0:
+                                pct = min(100.0, (downloaded / total) * 100.0)
+                                on_progress(pct, f"Downloading: {pct:.1f}%")
+
+                    if detected_ext and detected_ext != ext:
+                        new_target = os.path.join(output_dir, f"{base_name}{detected_ext}")
+                        c_idx = 1
+                        while os.path.exists(new_target):
+                            new_target = os.path.join(output_dir, f"{base_name} ({c_idx}){detected_ext}")
+                            c_idx += 1
+                        os.replace(target, new_target)
+                        target = new_target
+                        ext = detected_ext
+
+                    _verify_downloaded_media(target, ext)
+                    return target
+        except DownloadCancelledError:
+            if os.path.exists(target):
+                try:
+                    os.remove(target)
+                except OSError:
+                    pass
+            raise
+        except Exception as exc:
+            last_exc = exc
+            if os.path.exists(target):
+                try:
+                    os.remove(target)
+                except OSError:
+                    pass
+            if attempt < 2:
+                time.sleep(0.5 * (attempt + 1))
+
+    raise last_exc or RuntimeError(f"Failed to download {media_url}")
+
+
+def _download_candidates(
+    candidates: list[MediaCandidate],
+    output_dir: str,
+    title: str,
+    on_progress: Optional[Callable[[float, str], None]] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
+) -> list[str]:
+    paths: list[str] = []
+    total_items = len(candidates)
+    for idx, cand in enumerate(candidates, start=1):
+        if cancel_check and cancel_check():
+            raise DownloadCancelledError("Download cancelled by user.")
+        item_title = f"{title} ({idx})" if total_items > 1 else title
+        default_ext = cand.extension or (".mp4" if cand.is_video else ".jpg")
+        if on_progress:
+            on_progress(((idx - 1) / max(1, total_items)) * 100.0, f"Downloading item {idx}/{total_items}...")
+        path = _download_direct_file(
+            cand.url,
+            output_dir,
+            item_title,
+            default_ext,
+            on_progress=on_progress if total_items == 1 else None,
+            cancel_check=cancel_check,
+            headers=cand.http_headers or None,
+        )
+        paths.append(path)
+    if on_progress and paths:
+        on_progress(100.0, f"Saved {len(paths)} file(s)")
+    return paths
 
 
 def _download_media_list(
@@ -660,11 +841,6 @@ def _extract_ig_graphql_carousel(body_text: str, shortcode: str = "") -> tuple[l
         title = caption
     else:
         title = ""
-
-        return (
-            False,
-            f"Could not extract media from {platform}.",
-        ) if False else None
 
     return items, title
 
@@ -804,35 +980,51 @@ async def _cdp_extract_dom_media(
             await ws.send(json.dumps({"id": 100, "method": "Network.enable"}))
             await ws.send(json.dumps({"id": 1, "method": "Page.navigate", "params": {"url": url}}))
 
-            m_sc = re.search(r"/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)", url)
+            m_sc = re.search(r"/(?:p|reel|reels|tv|post)/([A-Za-z0-9_-]+)", url)
             shortcode = m_sc.group(1) if m_sc else ""
+            is_threads = "threads.net" in url.lower() or "threads.com" in url.lower()
             m_story = re.search(r"/stories/([^/?#]+)", url)
             story_user = m_story.group(1) if m_story else ""
             is_story_url = bool(story_user)
             captured_req_ids: list[str] = []
+            net_videos: list[dict] = []
+            net_images: list[dict] = []
             deadline = asyncio.get_event_loop().time() + wait_seconds
             while asyncio.get_event_loop().time() < deadline:
                 try:
                     ev = json.loads(await asyncio.wait_for(ws.recv(), timeout=0.35))
                     if ev.get("method") == "Network.responseReceived":
-                        resp_u = (ev.get("params") or {}).get("response", {}).get("url", "")
+                        resp_obj = (ev.get("params") or {}).get("response", {})
+                        resp_u = resp_obj.get("url", "")
+                        resp_mime = (resp_obj.get("mimeType") or "").split(";", 1)[0].strip().lower()
                         if is_story_url:
                             if "reels_media" in resp_u or (story_user and story_user in resp_u):
                                 rid = (ev.get("params") or {}).get("requestId")
                                 if rid and rid not in captured_req_ids:
                                     captured_req_ids.append(rid)
-                        elif (shortcode and shortcode in resp_u) or "graphql/query" in resp_u:
+                        elif (shortcode and shortcode in resp_u) or "graphql/query" in resp_u or "api/graphql" in resp_u:
                             rid = (ev.get("params") or {}).get("requestId")
                             if rid and rid not in captured_req_ids:
                                 captured_req_ids.append(rid)
+                        if resp_u.startswith(("http://", "https://")):
+                            if (
+                                resp_mime.startswith("video/")
+                                or resp_mime in ("application/vnd.apple.mpegurl", "application/x-mpegurl", "application/dash+xml")
+                                or re.search(r"\.(mp4|webm|mov|m4v|m3u8|mpd)(\?|$)", resp_u, re.IGNORECASE)
+                            ):
+                                if not any(v["url"] == resp_u for v in net_videos):
+                                    net_videos.append({"url": resp_u, "mime_type": resp_mime})
+                            elif resp_mime.startswith("image/") and not is_avatar_or_ui_asset(resp_u):
+                                if not any(im["url"] == resp_u for im in net_images):
+                                    net_images.append({"url": resp_u, "mime_type": resp_mime})
                 except asyncio.TimeoutError:
                     pass
 
-            # First try extracting full story or carousel_media JSON
+            # First try extracting full story, Threads JSON, or Instagram carousel_media JSON
             best_items: list[tuple[str, bool]] = []
             best_title = ""
             best_body_str = ""
-            for req_idx, rid in enumerate(captured_req_ids[:8]):
+            for req_idx, rid in enumerate(captured_req_ids[:12]):
                 msg_id = 200 + req_idx
                 await ws.send(json.dumps({"id": msg_id, "method": "Network.getResponseBody", "params": {"requestId": rid}}))
                 while True:
@@ -851,6 +1043,19 @@ async def _cdp_extract_dom_media(
                                     ],
                                     "videos": [it.url for it in st_items if it.is_video],
                                     "imgs": [it.url for it in st_items if not it.is_video],
+                                    "text": "",
+                                }
+                        elif is_threads and body_str:
+                            th_cands, th_title = parse_threads_embedded_json(
+                                body_str, post_id=shortcode or None, method="cdp_threads_graphql"
+                            )
+                            if th_cands:
+                                return {
+                                    "title": th_title,
+                                    "ordered_items": [(c.url, c.is_video) for c in th_cands],
+                                    "rich_items": [c.to_dict() for c in th_cands],
+                                    "videos": [c.url for c in th_cands if c.is_video],
+                                    "imgs": [c.url for c in th_cands if not c.is_video],
                                     "text": "",
                                 }
                         elif body_str and "carousel_media" in body_str:
@@ -887,17 +1092,31 @@ async def _cdp_extract_dom_media(
             (async () => {
                 const seenVids = new Set();
                 const seenImgs = new Set();
+                const posters = [];
+                const pickSrcset = (el) => {
+                    const ss = el.getAttribute('srcset') || '';
+                    if (!ss) return '';
+                    let best = '', bestW = -1;
+                    for (const part of ss.split(',')) {
+                        const tok = part.trim().split(/\\s+/);
+                        if (!tok[0]) continue;
+                        const w = tok[1] && tok[1].endsWith('w') ? parseInt(tok[1], 10) : 1;
+                        if (w > bestW) { bestW = w; best = tok[0]; }
+                    }
+                    return best;
+                };
                 const collect = () => {
-                    const root = document.querySelector('article') || document.querySelector('main') || document;
+                    const root = document.querySelector('article') || document.querySelector('main') || document.querySelector('[role="main"]') || document;
                     for (const v of root.querySelectorAll('video')) {
-                        const s = v.currentSrc || v.src || (v.querySelector('source') || {}).src;
+                        const s = v.currentSrc || v.src || (v.querySelector('source') || {}).src || '';
                         if (s && s.startsWith('http')) seenVids.add(s);
+                        if (v.poster && v.poster.startsWith('http')) posters.push(v.poster);
                     }
                     const mediaScope = root.querySelector('ul') || root;
                     for (const i of mediaScope.querySelectorAll('img')) {
-                        const s = i.currentSrc || i.src || '';
+                        const s = pickSrcset(i) || i.currentSrc || i.src || '';
                         if (!s.startsWith('http')) continue;
-                        if (s.includes('rsrc.php') || s.includes('t51.82787-19')) continue;
+                        if (s.includes('rsrc.php') || s.includes('t51.82787-19') || s.includes('s150x150')) continue;
                         if ((i.naturalWidth || 0) >= 200 || s.includes('t51.')) {
                             seenImgs.add(s);
                         }
@@ -907,23 +1126,25 @@ async def _cdp_extract_dom_media(
                 // Advance Instagram/Threads carousels up to 25 slides
                 for (let step = 0; step < 25; step++) {
                     const nextBtn = document.querySelector(
-                        'button[aria-label="Next"], button[aria-label*="Next"], div[role="button"][aria-label="Next"]'
+                        'button[aria-label="Next"], button[aria-label*="Next"], div[role="button"][aria-label="Next"], div[role="button"][aria-label*="Next"]'
                     );
                     if (!nextBtn) break;
                     nextBtn.click();
                     await new Promise(r => setTimeout(r, 450));
                     collect();
                 }
-                const userEl = document.querySelector('article header a, main header a');
+                const userEl = document.querySelector('article header a, main header a, [role="main"] a[href^="/@"]');
                 const capEl = document.querySelector('article h1, main h1');
-                const uname = userEl ? (userEl.innerText || '').trim() : '';
+                const uname = userEl ? (userEl.innerText || '').trim().replace(/^@/, '') : '';
                 const cap = capEl ? (capEl.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 80) : '';
                 const builtTitle = (uname && cap) ? (uname + ' - ' + cap) : (uname || document.title || '');
                 return JSON.stringify({
                     title: builtTitle,
-                    text: (document.body ? document.body.innerText : '').slice(0, 400),
+                    text: (document.body ? document.body.innerText : '').slice(0, 800),
+                    html: document.documentElement ? document.documentElement.outerHTML : '',
                     videos: [...seenVids],
-                    imgs: [...seenImgs]
+                    imgs: [...seenImgs],
+                    posters: posters
                 });
             })()
             """
@@ -944,7 +1165,28 @@ async def _cdp_extract_dom_media(
                 msg = json.loads(await ws.recv())
                 if msg.get("id") == 2:
                     val = msg.get("result", {}).get("result", {}).get("value", "{}")
-                    return json.loads(val)
+                    dom_data = json.loads(val)
+                    dom_html = dom_data.pop("html", "")
+                    if is_threads and dom_html:
+                        th_cands, th_title = parse_threads_embedded_json(
+                            dom_html, post_id=shortcode or None, method="cdp_threads_dom_json"
+                        )
+                        if th_cands:
+                            return {
+                                "title": th_title or dom_data.get("title", ""),
+                                "ordered_items": [(c.url, c.is_video) for c in th_cands],
+                                "rich_items": [c.to_dict() for c in th_cands],
+                                "videos": [c.url for c in th_cands if c.is_video],
+                                "imgs": [c.url for c in th_cands if not c.is_video],
+                                "text": dom_data.get("text", ""),
+                            }
+                    # Merge network-captured videos when MSE/blob: hid the direct URL from DOM
+                    if not dom_data.get("videos") and net_videos:
+                        dom_data["videos"] = [v["url"] for v in net_videos]
+                        posters = dom_data.get("posters") or []
+                        if posters:
+                            dom_data["imgs"] = [im for im in (dom_data.get("imgs") or []) if im not in posters]
+                    return dom_data
     finally:
         proc.terminate()
         try:
@@ -1254,6 +1496,275 @@ def _try_html_media_fallback(
     return paths, title or os.path.basename(paths[0])
 
 
+def _load_httpx_cookies_for_domain(url: str) -> dict[str, str]:
+    """Load non-expired Netscape cookies matching url's host (never logged)."""
+    cookie_path = get_cookies_file()
+    if not cookie_path:
+        return {}
+    host = (urlparse(url).hostname or "").lower()
+    if not host:
+        return {}
+    out: dict[str, str] = {}
+    try:
+        for line in Path(cookie_path).read_text(encoding="utf-8", errors="ignore").splitlines():
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) < 7:
+                continue
+            dom = parts[0].lstrip(".").lower()
+            if host == dom or host.endswith("." + dom):
+                out[parts[5]] = parts[6]
+    except Exception:
+        pass
+    return out
+
+
+def _detect_direct_media_candidate(
+    resolved_url: str,
+    platform: str,
+    diagnostics: Optional[ExtractionDiagnostics] = None,
+) -> Optional[MediaCandidate]:
+    """Detect direct image, video, or streaming manifest URLs via extension or HTTP Content-Type."""
+    ext = infer_extension_from_url(resolved_url)
+    if ext in IMAGE_EXTENSIONS:
+        c = MediaCandidate(
+            media_id=make_media_id(resolved_url, "image", 1),
+            media_type="image",
+            url=resolved_url,
+            thumbnail_url=resolved_url,
+            mime_type=infer_mime_from_extension(ext),
+            extension=ext,
+            source_platform=platform,
+            carousel_index=1,
+            extraction_method="direct_url_ext",
+        )
+        if diagnostics:
+            diagnostics.add_stage("direct_url", "extension", "image", 1, c.mime_type)
+        return c
+    if ext in VIDEO_EXTENSIONS:
+        c = MediaCandidate(
+            media_id=make_media_id(resolved_url, "video", 1),
+            media_type="video",
+            url=resolved_url,
+            mime_type=infer_mime_from_extension(ext),
+            extension=ext,
+            source_platform=platform,
+            carousel_index=1,
+            extraction_method="direct_url_ext",
+        )
+        if diagnostics:
+            diagnostics.add_stage("direct_url", "extension", "video", 1, c.mime_type)
+        return c
+
+    # Probe Content-Type via HEAD for extensionless direct media URLs on generic hosts
+    if platform not in ("YouTube", "Threads", "Instagram", "Facebook", "X (Twitter)", "Reddit", "TikTok"):
+        try:
+            with httpx.Client(follow_redirects=True, timeout=10.0, headers=DEFAULT_HEADERS) as client:
+                resp = client.head(resolved_url)
+                ctype = (resp.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+                mime_ext = extension_from_mime(ctype)
+                if ctype.startswith("image/") and mime_ext:
+                    c = MediaCandidate(
+                        media_id=make_media_id(resolved_url, "image", 1),
+                        media_type="image",
+                        url=str(resp.url),
+                        thumbnail_url=str(resp.url),
+                        mime_type=ctype,
+                        extension=mime_ext,
+                        source_platform=platform,
+                        carousel_index=1,
+                        extraction_method="direct_http_head",
+                    )
+                    if diagnostics:
+                        diagnostics.add_stage("direct_head", "http_head", "image", 1, ctype, http_status=resp.status_code)
+                    return c
+                if (ctype.startswith("video/") or mime_ext in STREAMING_EXTENSIONS) and mime_ext:
+                    c = MediaCandidate(
+                        media_id=make_media_id(resolved_url, "video", 1),
+                        media_type="video",
+                        url=str(resp.url),
+                        mime_type=ctype,
+                        extension=mime_ext,
+                        source_platform=platform,
+                        carousel_index=1,
+                        extraction_method="direct_http_head",
+                    )
+                    if diagnostics:
+                        diagnostics.add_stage("direct_head", "http_head", "video", 1, ctype, http_status=resp.status_code)
+                    return c
+        except Exception:
+            pass
+    return None
+
+
+def _extract_threads_candidates(
+    resolved_url: str,
+    cookies_browser: str = "",
+    diagnostics: Optional[ExtractionDiagnostics] = None,
+    on_status: Optional[Callable[[str], None]] = None,
+) -> tuple[list[MediaCandidate], str, str]:
+    """
+    Unified Threads extraction pipeline shared by both download_media() and extract_media_items().
+    Returns (candidates, title, error_message).
+    """
+    post_id = extract_threads_post_id(resolved_url)
+    cookies = _load_httpx_cookies_for_domain(resolved_url)
+    if diagnostics:
+        diagnostics.auth_status = "cookies_present" if cookies else "anonymous"
+
+    # Stage 1: Fetch with FB_CRAWLER_HEADERS (returns embedded JSON for public posts)
+    if on_status:
+        on_status("Extracting Threads post metadata...")
+    html_text = ""
+    http_status: Optional[int] = None
+    try:
+        with httpx.Client(follow_redirects=True, timeout=18.0, headers=FB_CRAWLER_HEADERS, cookies=cookies or None) as client:
+            resp = client.get(resolved_url)
+            http_status = resp.status_code
+            if resp.status_code == 200 and resp.text:
+                html_text = resp.text
+                cands, title = parse_threads_embedded_json(
+                    html_text, post_id=post_id, method="threads_embedded_json"
+                )
+                if cands:
+                    if diagnostics:
+                        diagnostics.add_stage(
+                            "threads_http_json", "fb_crawler_embedded_json", "mixed", len(cands), http_status=http_status
+                        )
+                    return cands, title, ""
+    except Exception as exc:
+        if diagnostics:
+            diagnostics.add_stage("threads_http_json", "fb_crawler_embedded_json", "mixed", 0, error=str(exc))
+
+    # Stage 2: Headless CDP with persistent Chromium profile (handles auth-gated, dynamic, & mixed carousels)
+    if on_status:
+        on_status("Rendering Threads post in headless browser...")
+    try:
+        data = asyncio.run(_cdp_extract_dom_media(resolved_url, cookies_browser=cookies_browser))
+    except Exception as exc:
+        if diagnostics:
+            diagnostics.failure_stage = "cdp_extract"
+            diagnostics.add_stage("threads_cdp", "cdp_dom", "mixed", 0, error=str(exc))
+        return [], "Threads", f"Threads browser extraction failed: {exc}"
+
+    if data.get("error"):
+        if diagnostics:
+            diagnostics.failure_stage = "cdp_extract"
+            diagnostics.add_stage("threads_cdp", "cdp_dom", "mixed", 0, error=str(data["error"]))
+        return [], data.get("title") or "Threads", str(data["error"])
+
+    title = data.get("title") or "Threads"
+    rich = data.get("rich_items") or []
+    cands: list[MediaCandidate] = []
+    if rich:
+        for idx, r in enumerate(rich, start=1):
+            u = str(r.get("url") or "")
+            if not u.startswith(("http://", "https://")):
+                continue
+            mtype = "video" if r.get("is_video") else "image"
+            ext = r.get("extension") or infer_extension_from_url(u) or (".mp4" if mtype == "video" else ".jpg")
+            cands.append(
+                MediaCandidate(
+                    media_id=r.get("media_id") or make_media_id(u, mtype, idx),
+                    media_type=mtype,
+                    url=u,
+                    thumbnail_url=r.get("thumb_url") or (None if mtype == "video" else u),
+                    mime_type=r.get("mime_type") or infer_mime_from_extension(ext),
+                    extension=ext,
+                    width=r.get("width"),
+                    height=r.get("height"),
+                    resolution=r.get("resolution"),
+                    source_platform="Threads",
+                    post_id=r.get("post_id") or post_id,
+                    carousel_index=int(r.get("index") or idx),
+                    extraction_method=r.get("extraction_method") or "cdp_threads_graphql",
+                )
+            )
+    else:
+        ordered = data.get("ordered_items")
+        pairs = (
+            [(str(u), bool(is_v)) for u, is_v in ordered if str(u).startswith("http")]
+            if isinstance(ordered, list) and ordered
+            else [(v, True) for v in (data.get("videos") or []) if str(v).startswith("http")]
+            + [(im, False) for im in (data.get("imgs") or []) if str(im).startswith("http")]
+        )
+        for idx, (u, is_v) in enumerate(pairs, start=1):
+            mtype = "video" if is_v else "image"
+            ext = infer_extension_from_url(u) or (".mp4" if is_v else ".jpg")
+            cands.append(
+                MediaCandidate(
+                    media_id=make_media_id(u, mtype, idx),
+                    media_type=mtype,
+                    url=u,
+                    thumbnail_url=None if is_v else u,
+                    mime_type=infer_mime_from_extension(ext),
+                    extension=ext,
+                    source_platform="Threads",
+                    post_id=post_id,
+                    carousel_index=idx,
+                    extraction_method="cdp_dom",
+                )
+            )
+
+    cands = deduplicate_candidates(cands)
+    if cands:
+        if diagnostics:
+            diagnostics.add_stage("threads_cdp", "cdp_extract", "mixed", len(cands), http_status=http_status)
+        return cands, title, ""
+
+    # Stage 3: Check for login wall / unavailable post and attempt auto-login once if saved
+    auth_req, diag_msg = classify_threads_page_error((data.get("text") or "") + "\n" + html_text)
+    if auth_req:
+        if auto_login_with_credentials("Threads", preferred_browser=cookies_browser):
+            try:
+                data2 = asyncio.run(_cdp_extract_dom_media(resolved_url, cookies_browser=cookies_browser))
+                rich2 = data2.get("rich_items") or []
+                if rich2:
+                    cands2 = [
+                        MediaCandidate(
+                            media_id=r.get("media_id") or make_media_id(r["url"], "video" if r.get("is_video") else "image", i),
+                            media_type="video" if r.get("is_video") else "image",
+                            url=r["url"],
+                            thumbnail_url=r.get("thumb_url"),
+                            mime_type=r.get("mime_type"),
+                            extension=r.get("extension"),
+                            width=r.get("width"),
+                            height=r.get("height"),
+                            source_platform="Threads",
+                            post_id=post_id,
+                            carousel_index=i,
+                            extraction_method="cdp_threads_autologin",
+                        )
+                        for i, r in enumerate(rich2, start=1)
+                        if r.get("url")
+                    ]
+                    if cands2:
+                        return deduplicate_candidates(cands2), data2.get("title") or title, ""
+            except Exception:
+                pass
+        if diagnostics:
+            diagnostics.authentication_required = True
+            diagnostics.auth_status = "login_required"
+            diagnostics.failure_stage = "auth_required"
+        return [], title, diag_msg
+
+    if diag_msg:
+        if diagnostics:
+            diagnostics.failure_stage = "unavailable"
+        return [], title, diag_msg
+
+    # Stage 4: Last-resort HTML/OG media detection (only if embedded JSON & CDP found nothing)
+    if html_text:
+        og_cands, og_title = detect_html_media_candidates(html_text, resolved_url, platform="Threads", post_id=post_id)
+        if og_cands:
+            return og_cands, og_title or title, ""
+
+    if diagnostics:
+        diagnostics.failure_stage = "no_media_found"
+    return [], title, "Could not find downloadable image or video media on this Threads post."
+
+
 def _collect_ytdlp_paths(ydl, info: dict, preset: dict, downloaded_files: list[str]) -> list[str]:
     paths: list[str] = []
     entries = info.get("entries") if isinstance(info, dict) else None
@@ -1329,50 +1840,38 @@ def download_media(
 
     preset = FORMAT_PRESETS.get(format_key, FORMAT_PRESETS["best_mp4"])
 
-    # Threads is not supported by yt-dlp — handle via HTML/OG + headless browser CDP
+    # Threads is not supported by yt-dlp — use unified Threads extraction engine
     if platform == "Threads":
-        if on_status:
-            on_status("Extracting Threads media...")
+        diag = ExtractionDiagnostics(platform=platform, original_url=cleaned, resolved_url=resolved_url)
         try:
-            fb = _try_html_media_fallback(
-                resolved_url, target_dir, headers=DEFAULT_HEADERS, on_progress=on_progress, cancel_check=cancel_check
-            )
-            if fb:
-                paths, title = fb
-                return DownloadResult(
-                    success=True,
-                    platform=platform,
-                    original_url=cleaned,
-                    resolved_url=resolved_url,
-                    title=title,
-                    file_paths=paths,
-                )
-
-            if on_status:
-                on_status("Rendering Threads post in headless browser...")
-            paths, title, cdp_err = _try_browser_dom_fallback(
+            cands, title, err = _extract_threads_candidates(
                 resolved_url,
-                target_dir,
-                platform,
                 cookies_browser=cookies_browser or "",
-                on_progress=on_progress,
-                cancel_check=cancel_check,
+                diagnostics=diag,
+                on_status=on_status,
             )
-            if paths:
+            diag.finalize_counts(cands)
+            if not cands:
                 return DownloadResult(
-                    success=True,
+                    success=False,
                     platform=platform,
                     original_url=cleaned,
                     resolved_url=resolved_url,
                     title=title,
-                    file_paths=paths,
+                    error=err or "Could not find downloadable media on this Threads post.",
+                    diagnostics=diag,
                 )
+            paths = _download_candidates(
+                cands, target_dir, title or "Threads", on_progress=on_progress, cancel_check=cancel_check
+            )
             return DownloadResult(
-                success=False,
+                success=True,
                 platform=platform,
                 original_url=cleaned,
                 resolved_url=resolved_url,
-                error=cdp_err or "Could not find downloadable media on this Threads post.",
+                title=title,
+                file_paths=paths,
+                diagnostics=diag,
             )
         except DownloadCancelledError:
             return DownloadResult(
@@ -1381,6 +1880,7 @@ def download_media(
                 original_url=cleaned,
                 resolved_url=resolved_url,
                 error="Download cancelled.",
+                diagnostics=diag,
             )
         except Exception as exc:
             return DownloadResult(
@@ -1389,7 +1889,36 @@ def download_media(
                 original_url=cleaned,
                 resolved_url=resolved_url,
                 error=f"Could not extract Threads media: {exc}",
+                diagnostics=diag,
             )
+
+    # Direct image/video/manifest URLs (when not a video-only audio preset)
+    if not preset.get("audio_only"):
+        direct_cand = _detect_direct_media_candidate(resolved_url, platform)
+        if direct_cand is not None:
+            try:
+                title = os.path.splitext(os.path.basename(urlparse(resolved_url).path))[0] or platform
+                paths = _download_candidates(
+                    [direct_cand], target_dir, title, on_progress=on_progress, cancel_check=cancel_check
+                )
+                return DownloadResult(
+                    success=True,
+                    platform=platform,
+                    original_url=cleaned,
+                    resolved_url=resolved_url,
+                    title=title,
+                    file_paths=paths,
+                )
+            except DownloadCancelledError:
+                return DownloadResult(
+                    success=False,
+                    platform=platform,
+                    original_url=cleaned,
+                    resolved_url=resolved_url,
+                    error="Download cancelled.",
+                )
+            except Exception:
+                pass
 
     # Build yt-dlp options
     downloaded_files: list[str] = []
@@ -1694,8 +2223,52 @@ def extract_media_items(
 
     resolved_url = resolve_media_url(cleaned)
     platform = detect_platform(resolved_url)
+    diag = ExtractionDiagnostics(platform=platform, original_url=cleaned, resolved_url=resolved_url)
 
-    # 1. Instagram: try /embed/captioned/ first for /p/ posts, then authenticated CDP
+    # 0. Direct image/video/manifest URLs
+    direct_cand = _detect_direct_media_candidate(resolved_url, platform, diagnostics=diag)
+    if direct_cand is not None:
+        diag.finalize_counts([direct_cand])
+        title = os.path.splitext(os.path.basename(urlparse(resolved_url).path))[0] or platform
+        return ExtractionResult(
+            success=True,
+            platform=platform,
+            original_url=cleaned,
+            resolved_url=resolved_url,
+            title=title,
+            items=[ExtractedMediaItem.from_candidate(direct_cand)],
+            diagnostics=diag,
+        )
+
+    # 1. Threads: unified embedded JSON + CDP extraction
+    if platform == "Threads":
+        cands, title, err = _extract_threads_candidates(
+            resolved_url,
+            cookies_browser=cookies_browser or "",
+            diagnostics=diag,
+        )
+        diag.finalize_counts(cands)
+        if cands:
+            return ExtractionResult(
+                success=True,
+                platform=platform,
+                original_url=cleaned,
+                resolved_url=resolved_url,
+                title=title or platform,
+                items=[ExtractedMediaItem.from_candidate(c) for c in cands],
+                diagnostics=diag,
+            )
+        return ExtractionResult(
+            success=False,
+            platform=platform,
+            original_url=cleaned,
+            resolved_url=resolved_url,
+            title=title or platform,
+            error=err or "Could not extract media items from Threads.",
+            diagnostics=diag,
+        )
+
+    # 2. Instagram: try /embed/captioned/ first for /p/ posts, then authenticated CDP
     if platform == "Instagram":
         m_sc = re.search(r"/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)", resolved_url)
         if m_sc and "/p/" in resolved_url:
@@ -1816,7 +2389,23 @@ def extract_media_items(
                     is_v = ext in ("mp4", "webm", "mov", "mkv") or bool(entry.get("vcodec") and entry.get("vcodec") != "none")
                     thumb = entry.get("thumbnail") or ("" if is_v else u)
                     if u.startswith("http"):
-                        items.append(ExtractedMediaItem(url=u, is_video=is_v, thumb_url=thumb, index=idx))
+                        w = int(entry.get("width") or 0) or None
+                        h = int(entry.get("height") or 0) or None
+                        dur = float(entry.get("duration") or 0) or None
+                        items.append(
+                            ExtractedMediaItem(
+                                url=u,
+                                is_video=is_v,
+                                thumb_url=thumb,
+                                index=idx,
+                                extension=f".{ext}" if ext else None,
+                                width=w,
+                                height=h,
+                                duration=dur,
+                                resolution=f"{w}x{h}" if w and h else None,
+                                source_platform=platform,
+                            )
+                        )
                 if items:
                     title = info.get("uploader") or info.get("title") or platform
                     return ExtractionResult(
@@ -1826,30 +2415,30 @@ def extract_media_items(
                         resolved_url=resolved_url,
                         title=str(title),
                         items=items,
+                        diagnostics=diag,
                     )
-    except Exception:
-        pass
+    except Exception as exc:
+        diag.add_stage("ytdlp_extract", "yt_dlp", "mixed", 0, error=str(exc))
 
-    # 3. HTML/OG fallback (extract URLs only, no disk write)
-    try:
-        resp = httpx.get(resolved_url, headers=FB_CRAWLER_HEADERS, timeout=12.0, follow_redirects=True)
-        if resp.status_code == 200 and resp.text:
-            pairs, title = _extract_all_og_media(resp.text)
-            if pairs:
-                items = [
-                    ExtractedMediaItem(url=u, is_video=is_v, thumb_url=("" if is_v else u), index=i)
-                    for i, (u, is_v) in enumerate(pairs, start=1)
-                ]
-                return ExtractionResult(
-                    success=True,
-                    platform=platform,
-                    original_url=cleaned,
-                    resolved_url=resolved_url,
-                    title=title or platform,
-                    items=items,
-                )
-    except Exception:
-        pass
+    # 3. Unified HTML/OG/DOM fallback (extract URLs only, no disk write)
+    for hdrs in (FB_CRAWLER_HEADERS, DEFAULT_HEADERS):
+        try:
+            resp = httpx.get(resolved_url, headers=hdrs, timeout=12.0, follow_redirects=True)
+            if resp.status_code == 200 and resp.text:
+                cands, title = detect_html_media_candidates(resp.text, str(resp.url), platform=platform)
+                if cands:
+                    diag.finalize_counts(cands)
+                    return ExtractionResult(
+                        success=True,
+                        platform=platform,
+                        original_url=cleaned,
+                        resolved_url=resolved_url,
+                        title=title or platform,
+                        items=[ExtractedMediaItem.from_candidate(c) for c in cands],
+                        diagnostics=diag,
+                    )
+        except Exception:
+            continue
 
     return ExtractionResult(
         success=False,

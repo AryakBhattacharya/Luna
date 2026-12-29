@@ -156,32 +156,35 @@ class TestMediaDownloader(unittest.TestCase):
         from engine.tool_router import ToolRouter
         from engine.tool_schemas import TOOL_SCHEMAS
         from engine.tool_tiers import TIER_1, get_tool_tier
-        from services.media_downloader import DownloadResult
+        from services.media_downloader import ExtractedMediaItem, ExtractionResult
 
         names = [t["function"]["name"] for t in TOOL_SCHEMAS]
         self.assertIn("download_media", names)
         self.assertEqual(get_tool_tier("download_media", {}), TIER_1)
 
         router = ToolRouter(app_index={})
-        fake_res = DownloadResult(
+        fake_res = ExtractionResult(
             success=True,
             platform="Instagram",
             original_url="https://www.instagram.com/p/ABC/",
             resolved_url="https://www.instagram.com/p/ABC/",
             title="Carousel",
-            file_paths=["C:/tmp/img1.jpg", "C:/tmp/img2.jpg"],
+            items=[
+                ExtractedMediaItem(url="https://cdn.example.com/img1.jpg", is_video=False, index=1, width=1080, height=1080),
+                ExtractedMediaItem(url="https://cdn.example.com/img2.jpg", is_video=False, index=2, width=1080, height=1080),
+            ],
         )
 
         with patch(
             "engine.tools.system_control.SystemControl.clipboard_read",
             return_value="Check this out https://www.instagram.com/p/ABC/",
-        ), patch("services.media_downloader.download_media", return_value=fake_res) as mock_dl:
+        ), patch("services.media_downloader.extract_media_items", return_value=fake_res) as mock_ext:
             out = router.execute_tool_call("download_media", {"url": "clipboard"})
 
-        self.assertIn("Downloaded 2 file(s) from Instagram", out)
-        self.assertIn("img1.jpg", out)
-        self.assertIn("img2.jpg", out)
-        self.assertEqual(mock_dl.call_args[0][0], "https://www.instagram.com/p/ABC/")
+        self.assertIn("Extracted 2 item(s) from Instagram", out)
+        self.assertIsNotNone(router.last_extracted_media)
+        self.assertEqual(len(router.last_extracted_media["items"]), 2)
+        self.assertEqual(mock_ext.call_args[0][0], "https://www.instagram.com/p/ABC/")
 
     def test_chat_input_shift_enter_newline_vs_enter_send(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
