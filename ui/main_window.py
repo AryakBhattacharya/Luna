@@ -417,6 +417,8 @@ class MainWindow(QWidget):
         self._companion_timer.start(60_000)
 
         self._init_tray()
+        from ui.components.media_lightbox import InAppMediaOverlay
+        self.media_overlay = InAppMediaOverlay(self)
         self._update_project_pill()
         self.refresh_history_sidebar()
         self._restore_window_state()
@@ -787,6 +789,8 @@ class MainWindow(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if hasattr(self, "media_overlay") and self.media_overlay.isVisible():
+            self.media_overlay.setGeometry(self.rect())
         # Debounce responsive collapse & QSettings registry writes so drag-resizing stays smooth
         self._responsive_timer.start(40)
         if not self.isMaximized():
@@ -1361,7 +1365,11 @@ class MainWindow(QWidget):
 
             for _ts, _kind_ord, _idx, kind_item, payload in timeline:
                 if kind_item == "msg":
-                    self.add_message(payload["content"], payload["role"] == "user")
+                    self.add_message(
+                        payload["content"],
+                        payload["role"] == "user",
+                        model_meta=payload.get("metadata"),
+                    )
                 else:
                     self._insert_media_card(payload)
 
@@ -1945,6 +1953,19 @@ class MainWindow(QWidget):
                 self.add_message(intent_res.clarification, False)
                 return
             if intent_res.intent in ("image_gen", "image_edit", "video_gen", "video_refine"):
+                if intent_res.intent == "image_gen":
+                    resolved_prompt, resolved_style = self._resolve_contextual_image_prompt(
+                        intent_res.prompt or text
+                    )
+                    if resolved_prompt is None:
+                        self.add_message(
+                            "What should the image show? Please describe the subject and style you want me to generate.",
+                            False,
+                        )
+                        return
+                    intent_res.prompt = resolved_prompt
+                    if resolved_style and not intent_res.style_preset:
+                        intent_res.style_preset = resolved_style
                 if refs and not intent_res.references:
                     intent_res.references = refs
                 self._start_conversational_media_job(intent_res)
@@ -2201,6 +2222,9 @@ class MainWindow(QWidget):
         if self._stream_bubble is not None:
             if not self._stream_bubble.label.text().strip() and response:
                 self._stream_bubble.label.setText(str(response))
+            self._stream_bubble.set_model_attribution(
+                getattr(self.controller.manager, "last_attribution", None)
+            )
             self._stream_bubble = None
             self._set_processing(False)
             self._set_status("Idle")
@@ -2247,21 +2271,23 @@ class MainWindow(QWidget):
         if self._cancelled:
             return
 
+        attr = getattr(self.controller.manager, "last_attribution", None)
         if isinstance(response, list):
-            for r in response:
-                self.typewriter_effect(r)
+            for idx, r in enumerate(response):
+                self.typewriter_effect(r, model_meta=attr if idx == len(response) - 1 else None)
             self.runs_ws.finish_run("\n".join(str(x) for x in response), success=True)
         else:
-            self.typewriter_effect(response)
+            self.typewriter_effect(response, model_meta=attr)
             self.runs_ws.finish_run(str(response), success=True)
 
         self.refresh_history_sidebar()
         self._update_chat_breadcrumb()
         self._set_status("Idle")
 
-    def typewriter_effect(self, text):
+    def typewriter_effect(self, text, model_meta: dict | None = None):
         self.center_stack.setCurrentIndex(1)
-        bubble = ChatBubble("", False)
+        bubble = ChatBubble("", False, model_meta=model_meta)
+        bubble.in_app_preview_requested.connect(self.media_overlay.open_items)
         self.chat_layout.insertWidget(self.chat_layout.count() - 1, bubble)
 
         self.current_text = ""
@@ -2272,18 +2298,28 @@ class MainWindow(QWidget):
         self.timer.timeout.connect(lambda: self._update_typing(bubble))
         self.timer.start(15)
 
+    def _is_near_bottom(self, threshold: int = 48) -> bool:
+        sb = self.scroll.verticalScrollBar()
+        return sb.value() >= max(0, sb.maximum() - threshold)
+
     def _update_typing(self, bubble):
         if self.current_index < len(self.full_text):
+            keep_bottom = self._is_near_bottom()
             self.current_text += self.full_text[self.current_index]
-            bubble.label.setText(self.current_text)
+            import re as _re
+            clean_partial = _re.sub(r"!\[[^\]]*\]\([^)]*\)", "", self.current_text)
+            bubble.label.setText(clean_partial)
             self.current_index += 1
-            self.scroll_to_bottom()
+            if keep_bottom:
+                self.scroll_to_bottom()
         else:
             self.timer.stop()
+            bubble.set_final_content(self.full_text)
 
-    def add_message(self, text, is_user, attachment_path: str | None = None):
+    def add_message(self, text, is_user, attachment_path: str | None = None, model_meta: dict | None = None):
         self.center_stack.setCurrentIndex(1)
-        bubble = ChatBubble(text, is_user, attachment_path=attachment_path)
+        bubble = ChatBubble(text, is_user, attachment_path=attachment_path, model_meta=model_meta)
+        bubble.in_app_preview_requested.connect(self.media_overlay.open_items)
         self.chat_layout.insertWidget(self.chat_layout.count() - 1, bubble)
         self.chat_container.adjustSize()
         QTimer.singleShot(10, self.scroll_to_bottom)
@@ -2432,7 +2468,54 @@ class MainWindow(QWidget):
             else:
                 self._set_status("Media Ready")
         elif job.stage == "FAILED":
-            self._set_status("Media Job Failed")
+            rep = (job.plan or {}).get("fidelity_report") or {}
+            if rep.get("overall_prompt_fidelity") == "FAIL":
+                cur_sid = self.controller.manager.current_session_id or ""
+                if not job.session_id or job.session_id == cur_sid:
+                    fails = ", ".join(rep.get("critical_failures") or []) or rep.get("explanation", "") or "subject mismatch"
+                    self.add_message(
+                        f"Prompt fidelity warning: {fails}. Click Retry on the card or refine the prompt to adjust.",
+                        False,
+                    )
+                self._set_status("Media Failed (Fidelity Mismatch)")
+            else:
+                self._set_status("Media Job Failed")
+
+    def _resolve_contextual_image_prompt(self, raw_prompt: str) -> tuple[str | None, str]:
+        """Resolve underspecified referential prompts ('generate images for these') from chat history."""
+        import re as _re
+        text = (raw_prompt or "").strip()
+        stripped = _re.sub(
+            r"\b(okay|ok|good|now|please|can\s+you|could\s+you|generate|create|make|draw|render|show|"
+            r"me|the|an?|images?|pictures?|pics?|photos?|manga|panels?|comics?|settings?|for|of|this|that|these|those|them|it)\b",
+            "",
+            text,
+            flags=_re.IGNORECASE,
+        )
+        stripped = _re.sub(r"[^a-zA-Z0-9]+", " ", stripped).strip()
+        has_ref = bool(_re.search(r"\b(these|those|them|that|this|it)\b", text, _re.IGNORECASE))
+        if len(stripped) >= 8 and not (has_ref and len(stripped.split()) <= 2):
+            return text, ""
+
+        history = getattr(self.controller.manager, "history", None) or []
+        recent_ctx = [
+            f"{m.get('role', 'user')}: {(m.get('content') or '')[:300]}"
+            for m in history[-4:]
+            if m.get("content")
+        ]
+        if not recent_ctx:
+            return None, ""
+
+        ctx_joined = " ".join(recent_ctx)
+        style_hint = "anime" if any(w in ctx_joined.lower() for w in ("manga", "anime", "hentai")) else ""
+        # Extract the most descriptive recent user message from history as fallback
+        prev_user = next(
+            (m.get("content", "").strip() for m in reversed(history) if m.get("role") == "user" and m.get("content", "").strip()),
+            "",
+        )
+        if not prev_user:
+            return None, style_hint
+        return prev_user, style_hint
 
     def _cancel_media_job(self, job_id: str):
         w = self._media_workers.get(job_id)
@@ -2440,11 +2523,22 @@ class MainWindow(QWidget):
             w.cancel()
 
     def _retry_media_job(self, job_id: str):
-        self.media_controller.job_store.update_job(job_id, stage="QUEUED", error="", cancelled=False)
-        job = self.media_controller.job_store.get_job(job_id)
-        if job:
-            self._on_media_job_updated(job)
-            self._launch_media_worker(job_id)
+        old = self.media_controller.job_store.get_job(job_id)
+        if not old:
+            return
+        new_plan = dict(old.plan or {})
+        new_plan["seed"] = -1
+        new_plan.pop("fidelity_report", None)
+        new_job = self.media_controller.job_store.create_job(
+            job_type=old.job_type,
+            user_request=old.user_request,
+            title=old.title,
+            session_id=old.session_id,
+            project_id=old.project_id,
+            plan=new_plan,
+        )
+        self._insert_media_card(new_job)
+        self._launch_media_worker(new_job.job_id)
 
     def _regenerate_media_job(self, job_id: str):
         old = self.media_controller.job_store.get_job(job_id)

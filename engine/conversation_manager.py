@@ -82,6 +82,7 @@ class ConversationManager:
         self.last_intent = None
         self.last_used_tools = ()
         self.last_metrics = {}
+        self.last_attribution = None
 
     def set_active_workspace(self, path: str):
         ws = (path or "").strip()
@@ -266,12 +267,24 @@ class ConversationManager:
         agent_result=None,
         on_reflection=None,
     ):
+        attr = self.llm.get_last_attribution() if hasattr(self.llm, "get_last_attribution") else None
+        ext_media = getattr(self.tool_router, "last_extracted_media", None)
+        if ext_media:
+            attr = dict(attr) if isinstance(attr, dict) else {}
+            attr["extracted_media"] = ext_media
+            self.tool_router.last_extracted_media = None
+        self.last_attribution = attr
         self.history.append({"role": "user", "content": user_input})
         self.history.append({"role": "assistant", "content": response_text})
         if self.incognito:
             return
         self.memory_store.add_message("user", user_input, session_id=self.current_session_id)
-        self.memory_store.add_message("assistant", response_text, session_id=self.current_session_id)
+        self.memory_store.add_message(
+            "assistant",
+            response_text,
+            session_id=self.current_session_id,
+            metadata=attr,
+        )
         self._record_interaction(user_input, response_text, interaction_type, agent_result=agent_result)
         self._schedule_profile_extraction(user_input, response_text)
         if interaction_type == "conversation":
@@ -349,6 +362,22 @@ class ConversationManager:
         if len(steps) == 1 and steps[0].tool_name in INSTANT_TOOLS and steps[0].approved:
             return steps[0].output
 
+        ext_media = getattr(self.tool_router, "last_extracted_media", None)
+        if ext_media and any(s.tool_name == "download_media" and s.approved for s in steps):
+            items = ext_media.get("items") or []
+            n_img = sum(1 for it in items if not it.get("is_video"))
+            n_vid = sum(1 for it in items if it.get("is_video"))
+            title = ext_media.get("title") or ext_media.get("platform") or "Post"
+            src_url = ext_media.get("resolved_url") or ""
+            counts = []
+            if n_img:
+                counts.append(f"{n_img} image{'s' if n_img != 1 else ''}")
+            if n_vid:
+                counts.append(f"{n_vid} video{'s' if n_vid != 1 else ''}")
+            count_str = " and ".join(counts) if counts else f"{len(items)} item(s)"
+            src_pill = f" [`↗ Source`]({src_url})" if src_url else ""
+            return f"Here is your requested post from **{title}** ({count_str}).{src_pill}"
+
         system_prompt = self._build_conversation_prompt()
         obs_lines = "\n".join(
             f"- Step {s.step} [{s.tool_name}] (approved={s.approved}): {s.output}"
@@ -365,18 +394,85 @@ class ConversationManager:
                     "Always include exact dates, numbers, percentages, and scores present in the tool output rather than vague descriptions. "
                     "Use clean formatting (concise paragraphs or bullet points) and include clickable `[Title](url)` source links when URLs are in the tool output. "
                     "You CAN display images directly in this chat UI: whenever the tool output includes `Images:` URLs and pictures are helpful or requested, "
-                    "include up to 3 of them on separate lines as `![Image](url)` (never say you cannot display images when `Images:` URLs are provided; never include image URLs in voice-only speech). "
+                    "include all of them on separate lines as `![Image](url)` (never say you cannot display images when `Images:` URLs are provided; never include image URLs in voice-only speech). "
                     "Avoid forced analogies or personal references, do not add unnecessary follow-up questions, "
                     "and mention any errors, denials, or required Google sign-in if relevant."
                 ),
             },
         ]
-        return self.llm.generate_response(
+        summary = self.llm.generate_response(
             messages,
             user_input=user_input,
             tool_mode=False,
             role=None,
         )
+        # Extract (label, url, title_words) pairs from web_search tool output
+        web_sources: list[tuple[str, str, set[str]]] = []
+        seen_urls: set[str] = set()
+        for s in steps:
+            if s.tool_name == "web_search" and s.output:
+                results_part = str(s.output).split("\n\nImages:", 1)[0]
+                for title, u in re.findall(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", results_part):
+                    u_clean = u.rstrip(".,;:")
+                    if u_clean in seen_urls:
+                        continue
+                    seen_urls.add(u_clean)
+                    # Google News titles often end with " - Publisher"; prefer publisher name
+                    if " - " in title:
+                        pub = title.rsplit(" - ", 1)[-1].strip()
+                    else:
+                        from urllib.parse import urlparse
+                        pub = (urlparse(u_clean).netloc or "Source").replace("www.", "")
+                    words = set(re.findall(r"[a-z0-9]{4,}", title.lower()))
+                    web_sources.append((pub[:28], u_clean, words))
+                for u in re.findall(r"https?://[^\s\)\]>\"']+", results_part):
+                    u_clean = u.rstrip(".,;:")
+                    if u_clean not in seen_urls:
+                        seen_urls.add(u_clean)
+                        from urllib.parse import urlparse
+                        pub = (urlparse(u_clean).netloc or "Source").replace("www.", "")
+                        web_sources.append((pub[:28], u_clean, set()))
+
+        if web_sources:
+            missing = [(lbl, u, w) for lbl, u, w in web_sources[:4] if u not in summary]
+            if missing:
+                paras = summary.split("\n\n")
+                for lbl, u, kw in missing:
+                    pill = f" [`↗ {lbl}`]({u})"
+                    best_idx = 0
+                    best_score = -1
+                    for i, p in enumerate(paras):
+                        if p.lstrip().startswith("!["):
+                            continue
+                        p_words = set(re.findall(r"[a-z0-9]{4,}", p.lower()))
+                        score = len(kw & p_words)
+                        if score > best_score:
+                            best_score = score
+                            best_idx = i
+                    paras[best_idx] = paras[best_idx].rstrip() + pill
+                summary = "\n\n".join(paras)
+        # Ensure downloaded local media images and video links are always embedded in chat
+        dl_img_urls: list[str] = []
+        dl_vid_urls: list[str] = []
+        for s in steps:
+            if s.tool_name == "download_media" and s.output:
+                raw_out = str(s.output)
+                if "\n\nImages:\n" in raw_out:
+                    imgs_part = raw_out.split("\n\nImages:\n", 1)[1].split("\n\nVideos:\n", 1)[0]
+                    for u in re.findall(r"file:///[^\s\)\]>\"']+", imgs_part):
+                        if u not in dl_img_urls and u not in summary:
+                            dl_img_urls.append(u)
+                if "\n\nVideos:\n" in raw_out:
+                    vids_part = raw_out.split("\n\nVideos:\n", 1)[1]
+                    for u in re.findall(r"file:///[^\s\)\]>\"']+", vids_part):
+                        if u not in dl_vid_urls and u not in summary:
+                            dl_vid_urls.append(u)
+        if dl_vid_urls:
+            vid_links = " · ".join(f"[▶ Video {i}]({u})" for i, u in enumerate(dl_vid_urls, start=1))
+            summary = f"{summary.rstrip()}\n\n**Downloaded Videos:** {vid_links}"
+        if dl_img_urls:
+            summary = f"{summary.rstrip()}\n\n" + "\n".join(f"![Image]({u})" for u in dl_img_urls)
+        return summary
 
     def _finalize_metrics(
         self,
@@ -832,8 +928,10 @@ class ConversationManager:
                     f"Earlier Conversation Summary:\n{sess_summary}"
                     + (f"\n\n{memories_block}" if memories_block else "")
                 )
+        today_str = datetime.now().strftime("%A, %B %d, %Y (%Y-%m-%d)")
         return (
             f"{core_identity}\n\n"
+            f"Current Date & Time: {today_str}.\n\n"
             f"{directives}\n"
             "- Answer what was asked cleanly and proportionally; stop once answered.\n"
             "- Never use generic customer-service phrasing.\n"

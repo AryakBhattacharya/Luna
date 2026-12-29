@@ -24,6 +24,7 @@ class ToolRouter:
         self.memory_store = memory_store
         self.llm_client = llm_client
         self.mcp_manager = mcp_manager
+        self.last_extracted_media: dict | None = None
 
     def execute_many(self, tool_calls: list) -> list:
         results = []
@@ -341,29 +342,105 @@ class ToolRouter:
             return f"Tool '{name}' failed: {str(e)}"
 
     def _open_app(self, app_name: str) -> str:
-        target = app_name.lower().strip()
+        raw_target = (app_name or "").strip().rstrip(".!?")
+        target = raw_target.lower()
+        if not target:
+            return "Please specify which application to open."
+
+        aliases = {
+            "vs code": "visual studio code",
+            "vscode": "visual studio code",
+            "code": "visual studio code",
+            "edge": "microsoft edge",
+            "web browser": "browser",
+            "calc": "calculator",
+        }
+        target = aliases.get(target, target)
+
+        if target == "browser":
+            for b in ("brave", "google chrome", "chrome", "microsoft edge", "firefox"):
+                for name, path in self.app_index.items():
+                    if b in name:
+                        os.startfile(path)
+                        return f"Opening {name}."
+            os.startfile("https://www.google.com")
+            return "Opening your default browser."
+
+        # 1. Exact Start Menu match, then substring match
+        if target in self.app_index:
+            os.startfile(self.app_index[target])
+            return f"Opening {target}."
         for name, path in self.app_index.items():
             if target in name:
                 os.startfile(path)
                 return f"Opening {name}."
 
+        # 2. Direct executable / PATH launch
         for candidate in (target, f"{target}.exe"):
             try:
                 subprocess.Popen(candidate)
-                return f"Opening {app_name}."
+                return f"Opening {raw_target}."
             except Exception:
                 pass
 
+        # 3. Windows App Paths registry lookup
+        if os.name == "nt":
+            try:
+                import winreg
+                for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                    sub = rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{target}.exe"
+                    try:
+                        with winreg.OpenKey(hive, sub) as k:
+                            exe_path, _ = winreg.QueryValueEx(k, "")
+                            if exe_path and os.path.exists(exe_path.strip('"')):
+                                os.startfile(exe_path.strip('"'))
+                                return f"Opening {raw_target}."
+                    except FileNotFoundError:
+                        continue
+            except Exception:
+                pass
+
+        # 4. Known Windows / Store URI schemes
         windows_uri = {
             "settings": "ms-settings:",
             "camera": "microsoft.windows.camera:",
             "clock": "ms-clock:",
+            "calculator": "calculator:",
+            "store": "ms-windows-store:",
+            "spotify": "spotify:",
+            "whatsapp": "whatsapp:",
+            "telegram": "tg:",
+            "steam": "steam:",
         }
         if target in windows_uri:
-            os.system(f"start {windows_uri[target]}")
-            return f"Opening {app_name}."
+            try:
+                os.startfile(windows_uri[target])
+                return f"Opening {raw_target}."
+            except Exception:
+                pass
 
-        return f"I couldn't find '{app_name}' installed."
+        # 5. Windows Store / UWP AppsFolder lookup via Get-StartApps
+        if os.name == "nt":
+            try:
+                ps_cmd = (
+                    f"$a = Get-StartApps | Where-Object {{ $_.Name -like '*{target}*' }} | "
+                    f"Select-Object -First 1 -ExpandProperty AppID; "
+                    f"if ($a) {{ Write-Output $a }}"
+                )
+                res = subprocess.run(
+                    ["powershell", "-NoProfile", "-Command", ps_cmd],
+                    capture_output=True,
+                    text=True,
+                    timeout=4,
+                )
+                app_id = (res.stdout or "").strip().splitlines()[0] if (res.stdout or "").strip() else ""
+                if app_id:
+                    subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"])
+                    return f"Opening {raw_target}."
+            except Exception:
+                pass
+
+        return f"I couldn't find '{raw_target}' installed."
 
     def _daily_briefing(self) -> str:
         sections = []
@@ -391,7 +468,7 @@ class ToolRouter:
         return "\n\n".join(sections)
 
     def _download_media(self, url: str = "", format_key: str = "best_mp4", cookies_browser: str = "None") -> str:
-        from services.media_downloader import default_download_dir, download_media
+        from services.media_downloader import default_download_dir, extract_media_items
 
         candidate = (url or "").strip()
         if not candidate or candidate.lower() in ("clipboard", "last copied link", "copied link") or not re.search(
@@ -422,18 +499,33 @@ class ToolRouter:
         except Exception:
             effective_browser = effective_browser or "None"
 
-        res = download_media(
+        self.last_extracted_media = None
+        res = extract_media_items(
             candidate,
-            output_dir=output_dir,
-            format_key=format_key or "best_mp4",
             cookies_browser=effective_browser,
         )
-        if not res.success:
-            return f"Failed to download {res.platform} media from {res.resolved_url or candidate}: {res.error}"
+        if not res.success or not res.items:
+            return f"Failed to extract {res.platform} media from {res.resolved_url or candidate}: {res.error}"
 
-        files_list = "\n".join(f"- {p}" for p in res.file_paths)
+        self.last_extracted_media = {
+            "platform": res.platform,
+            "title": res.title,
+            "resolved_url": res.resolved_url,
+            "output_dir": output_dir,
+            "items": [
+                {
+                    "url": it.url,
+                    "is_video": it.is_video,
+                    "thumb_url": it.thumb_url,
+                    "index": it.index,
+                }
+                for it in res.items
+            ],
+        }
+        n_img = sum(1 for it in res.items if not it.is_video)
+        n_vid = sum(1 for it in res.items if it.is_video)
         return (
-            f"Downloaded {len(res.file_paths)} file(s) from {res.platform}"
+            f"Extracted {len(res.items)} item(s) from {res.platform}"
             + (f" ({res.title})" if res.title else "")
-            + f":\n{files_list}"
+            + f" [{n_img} image(s), {n_vid} video(s)]. Ready for preview and download in chat."
         )

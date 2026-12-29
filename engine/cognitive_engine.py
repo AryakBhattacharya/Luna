@@ -291,9 +291,12 @@ class DeepLayer:
         ambiguous_reference: bool = False,
         correction_mode: bool = False,
     ) -> List[Dict[str, str]]:
+        from datetime import datetime as _dt
+        today_str = _dt.now().strftime("%A, %B %d, %Y (%Y-%m-%d)")
         sections: List[str] = [
             core_identity.strip(),
             behavioral_directives.strip(),
+            f"Current Date & Time: {today_str}.",
             (
                 "Companion Conversational Principles:\n"
                 "- Be natural, observant, warm without over-enthusiasm, and authentic.\n"

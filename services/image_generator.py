@@ -342,6 +342,7 @@ def generate_image(
     on_status=None,
     on_progress=None,
     cancel_check=None,
+    job_id: str = "",
 ) -> ImageGenResult:
     prompt = (prompt or "").strip()
     if not prompt:
@@ -459,13 +460,23 @@ def generate_image(
 
         saved_files = []
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        job_tag = f"_{job_id[:8]}" if job_id else ""
         outputs = history.get("outputs", {})
         for node_out in outputs.values():
             for img_info in node_out.get("images", []):
                 ext = Path(img_info["filename"]).suffix or ".png"
                 idx = len(saved_files) + 1
-                local_path = dest_dir / f"luna_img_{ts}_{actual_seed}_{idx}{ext}"
-                saved_files.append(client.download_output(img_info, str(local_path)))
+                local_path = dest_dir / f"luna_img_{ts}{job_tag}_{actual_seed}_{idx}{ext}"
+                dl_path = client.download_output(img_info, str(local_path))
+                if not os.path.exists(dl_path) or os.path.getsize(dl_path) < 128:
+                    continue
+                try:
+                    from PIL import Image
+                    with Image.open(dl_path) as im:
+                        im.verify()
+                except Exception:
+                    continue
+                saved_files.append(dl_path)
 
         if not saved_files:
             return ImageGenResult(

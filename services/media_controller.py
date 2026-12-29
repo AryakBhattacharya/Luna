@@ -129,7 +129,22 @@ def classify_media_intent(
     )
     mentions_image = any(
         w in low
-        for w in ("image", "picture", "photo", "portrait", "illustration", "artwork", "wallpaper", "sketch")
+        for w in (
+            "image",
+            "picture",
+            "photo",
+            "portrait",
+            "illustration",
+            "artwork",
+            "wallpaper",
+            "sketch",
+            "manga",
+            "panel",
+            "panels",
+            "comic",
+            "comics",
+            "drawing",
+        )
     )
 
     if not mentions_video and not mentions_image:
@@ -398,10 +413,13 @@ class MediaController:
                 on_status=lambda _m: None,
                 on_progress=_on_img_progress,
                 cancel_check=cancel_check,
+                job_id=job.job_id,
             )
 
         plan["seed"] = res.seed
         fidelity_dict = {}
+        fidelity_failed = False
+        fidelity_err = ""
         # Skip cloud Gemini fidelity validation for explicit/uncensored or reference-edit local generations
         should_validate = bool(plan.get("validate_fidelity", True)) and not is_explicit and not ref_image_path
         if res.success and res.file_path and should_validate:
@@ -413,6 +431,11 @@ class MediaController:
             )
             fidelity_dict = report.to_dict()
             plan["fidelity_report"] = fidelity_dict
+            if report.overall_prompt_fidelity == "FAIL":
+                fidelity_failed = True
+                fails = ", ".join(report.critical_failures or []) or "subject mismatch"
+                expl = f" {report.explanation}" if report.explanation else ""
+                fidelity_err = f"Prompt fidelity warning: {fails}.{expl}".strip()
 
         self.gen_logger.log_generation(
             GenerationLogEntry(
@@ -456,14 +479,24 @@ class MediaController:
                     "scheduler": scheduler,
                 },
                 output_paths=res.file_paths or ([res.file_path] if res.file_path else []),
-                status="completed" if res.success else "failed",
-                error=res.error,
+                status="failed" if (not res.success or fidelity_failed) else "completed",
+                error=fidelity_err or res.error,
             )
         )
 
         if not res.success:
             stage = "CANCELLED" if (cancel_check and cancel_check()) else "FAILED"
             return _emit(stage, 0, plan=plan, error=res.error, cancelled=(stage == "CANCELLED"))
+
+        if fidelity_failed:
+            return _emit(
+                "FAILED",
+                0,
+                plan=plan,
+                output_files=[],
+                thumbnail_path="",
+                error=fidelity_err,
+            )
 
         return _emit(
             "COMPLETED",

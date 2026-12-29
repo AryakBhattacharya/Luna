@@ -51,10 +51,12 @@ class IntentRouter:
 
     _LIVE_INFO_RE = re.compile(
         r"\b(weather|forecast|temperature\s+(?:in|at|for)|stock\s+price|share\s+price|"
-        r"bitcoin\s+price|crypto\s+price|exchange\s+rate|box\s+office|rotten\s+tomatoes|"
-        r"imdb\s+(?:score|rating)|release\s+date|latest\s+(?:\w+\s+){0,3}(?:version|release|news|update|score|look)|"
+        r"bitcoin\s+price|crypto\s+price|exchange\s+rate|box\s+office|rotten\s+tomatoes|metacritic|"
+        r"imdb(?:\s+(?:score|rating))?|ratings?|reviews?|release\s+date|"
+        r"latest\s+(?:\w+\s+){0,3}(?:version|release|news|update|score|look|rating)|"
+        r"new\s+(?:[\w'’]+\s+){1,4}(?:series|show|movie|film|season|game|album|book)|"
         r"last\s+look\s+(?:in|at|of)|have\s+you\s+seen\s+.{3,60}\b(?:look|outfit|trailer|scene|stills)\b|"
-        r"current\s+(?:\w+\s+){0,3}(?:version|price|score|ceo|president|prime\s+minister|champion)|"
+        r"current\s+(?:\w+\s+){0,3}(?:version|price|score|rating|ceo|president|prime\s+minister|champion)|"
         r"who\s+won|score\s+of|match\s+yesterday|news\s+today|today'?s\s+news|"
         r"daily\s+briefing)\b",
         re.IGNORECASE,
@@ -84,8 +86,9 @@ class IntentRouter:
         r"\b(set\s+(?:a\s+)?timer|start\s+(?:a\s+)?timer|alarm\s+for|"
         r"(?:turn|set)\s+(?:the\s+)?volume|volume\s+(?:up|down|mute)|mute\s+(?:the\s+)?(?:audio|sound|volume)|"
         r"(?:set|change)\s+(?:the\s+)?brightness|"
-        r"play\s+music|pause\s+(?:the\s+)?(?:music|media|video)|resume\s+(?:the\s+)?(?:music|media|video)|next\s+track|previous\s+track|"
-        r"(?:open|launch|close|focus)\s+(?:app|application|chrome|firefox|edge|brave|notepad|calculator|spotify|discord|vscode|code|terminal|explorer)|"
+        r"play\s+(?:music|spotify)|pause\s+(?:the\s+)?(?:music|media|video)|resume\s+(?:the\s+)?(?:music|media|video)|next\s+track|previous\s+track|"
+        r"(?:open|launch|close|focus|start)\s+(?:the\s+)?(?:app|application|browser|web\s+browser|chrome|firefox|edge|brave|notepad|calculator|spotify|discord|vscode|vs\s+code|code|terminal|explorer|steam|whatsapp|telegram|notion|obsidian|slack|vlc|obs|settings|camera|clock)|"
+        r"^\s*(?:please\s+)?(?:open|launch)\s+(?!the\s+file\b|this\s+file\b|file\b|a\s+new\s+chat\b|new\s+chat\b|my\s+)[a-z0-9][a-z0-9 ._-]{1,35}[.!?]*$|"
         r"take\s+(?:a\s+)?screenshot|screenshot\s+(?:my|the)\s+screen|"
         r"analyze\s+(?:my|the)\s+screen|what'?s\s+on\s+my\s+screen|"
         r"read\s+(?:my\s+)?clipboard|copy\s+to\s+clipboard|"

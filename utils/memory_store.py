@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import json
 import os
 import re
 import sqlite3
@@ -139,14 +140,17 @@ class MemoryStore:
                     session_id TEXT,
                     role TEXT NOT NULL,
                     content TEXT NOT NULL,
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    metadata TEXT DEFAULT ''
                 )
                 """
             )
-            # Migrate older DBs missing session_id column
+            # Migrate older DBs missing session_id or metadata columns
             cols = [r[1] for r in conn.execute("PRAGMA table_info(messages)").fetchall()]
             if "session_id" not in cols:
                 conn.execute("ALTER TABLE messages ADD COLUMN session_id TEXT")
+            if "metadata" not in cols:
+                conn.execute("ALTER TABLE messages ADD COLUMN metadata TEXT DEFAULT ''")
 
             # Group any legacy un-sessioned messages into a "Previous History" session
             null_count = conn.execute(
@@ -432,12 +436,13 @@ class MemoryStore:
             conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
             conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
 
-    def add_message(self, role: str, content: str, session_id: str = None):
+    def add_message(self, role: str, content: str, session_id: str = None, metadata: dict | None = None):
         now = self._now()
+        meta_json = json.dumps(metadata, ensure_ascii=False) if isinstance(metadata, dict) and metadata else ""
         with self._connect() as conn:
             conn.execute(
-                "INSERT INTO messages (session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
-                (session_id, role, content, now),
+                "INSERT INTO messages (session_id, role, content, created_at, metadata) VALUES (?, ?, ?, ?, ?)",
+                (session_id, role, content, now, meta_json),
             )
             if session_id:
                 row = conn.execute(
@@ -459,10 +464,21 @@ class MemoryStore:
     def get_session_messages(self, session_id: str, limit: int = 100):
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT role, content, created_at FROM messages WHERE session_id = ? ORDER BY id ASC LIMIT ?",
+                "SELECT role, content, created_at, metadata FROM messages WHERE session_id = ? ORDER BY id ASC LIMIT ?",
                 (session_id, limit),
             ).fetchall()
-        return [{"role": r, "content": c, "created_at": ts} for r, c, ts in rows]
+        out = []
+        for r, c, ts, meta_raw in rows:
+            meta = {}
+            if meta_raw:
+                try:
+                    parsed = json.loads(meta_raw)
+                    if isinstance(parsed, dict):
+                        meta = parsed
+                except Exception:
+                    meta = {}
+            out.append({"role": r, "content": c, "created_at": ts, "metadata": meta})
+        return out
 
     def get_recent_messages(self, limit: int = 10, session_id: str = None):
         with self._connect() as conn:
